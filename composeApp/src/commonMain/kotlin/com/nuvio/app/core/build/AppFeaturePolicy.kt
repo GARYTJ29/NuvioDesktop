@@ -16,6 +16,8 @@ expect object AppFeaturePolicy {
     val personalMediaAddonCopyEnabled: Boolean
     val p2pEnabled: Boolean
     val externalPlayerSupported: Boolean
+    /** Built-in Usenet sources and NZB playback; needs the Usenet engine, which runs only on Android. */
+    val usenetEnabled: Boolean
     val trailerPlaybackMode: TrailerPlaybackMode
 
     /** How addon streams that only carry a YouTube id play; independent of trailer playback. */

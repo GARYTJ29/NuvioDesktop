@@ -4,6 +4,8 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import com.nuvio.app.controller.audio.ControllerSoundSettings
 import com.nuvio.app.core.ui.Chip
 import com.nuvio.app.features.gamepad.DesktopControllerSettings
 import com.nuvio.app.features.player.desktop.DesktopHostOs
@@ -14,6 +16,8 @@ import com.nuvio.app.features.power.PowerSettings
 import com.nuvio.app.features.power.PowerSettingsStore
 import com.nuvio.app.features.power.label
 import nuvio.composeapp.generated.resources.Res
+import nuvio.composeapp.generated.resources.settings_advanced_controller_sounds
+import nuvio.composeapp.generated.resources.settings_advanced_controller_sounds_description
 import nuvio.composeapp.generated.resources.settings_advanced_section_controller
 import nuvio.composeapp.generated.resources.settings_advanced_section_power
 import nuvio.composeapp.generated.resources.settings_power_idle
@@ -132,6 +136,11 @@ private fun PowerSettingsSection(isTablet: Boolean) {
 @Composable
 private fun ControllerSettingsSection(isTablet: Boolean) {
     val settings by DesktopControllerSettings.state.collectAsState()
+    val soundsEnabledFlow = remember {
+        ControllerSoundSettings.ensureLoaded()
+        ControllerSoundSettings.enabled
+    }
+    val soundsEnabled by soundsEnabledFlow.collectAsState()
     SettingsSection(
         title = stringResource(Res.string.settings_advanced_section_controller),
         isTablet = isTablet,
@@ -152,6 +161,14 @@ private fun ControllerSettingsSection(isTablet: Boolean) {
                 enabled = settings.enabled,
                 isTablet = isTablet,
                 onCheckedChange = DesktopControllerSettings::setVirtualKeyboard,
+            )
+            SettingsGroupDivider(isTablet)
+            SettingsSwitchRow(
+                title = stringResource(Res.string.settings_advanced_controller_sounds),
+                description = stringResource(Res.string.settings_advanced_controller_sounds_description),
+                checked = soundsEnabled,
+                isTablet = isTablet,
+                onCheckedChange = ControllerSoundSettings::setEnabled,
             )
         }
     }
