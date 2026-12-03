@@ -1,4 +1,5 @@
 import org.gradle.api.DefaultTask
+import org.gradle.api.GradleException
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.provider.Property
@@ -1074,10 +1075,26 @@ abstract class DownloadAudioSyncRuntimeTask : DefaultTask() {
         val partial = File(aar.path + ".part")
         val url = URI("https://github.com/k2-fsa/sherpa-onnx/releases/download/v${version.get()}/${fileName.get()}")
         try {
-            url.toURL().openConnection().apply {
-                connectTimeout = 30_000
-                readTimeout = 60_000
-            }.getInputStream().use { input -> partial.outputStream().use { input.copyTo(it) } }
+            try {
+                url.toURL().openConnection().apply {
+                    connectTimeout = 30_000
+                    readTimeout = 60_000
+                }.getInputStream().use { input -> partial.outputStream().use { input.copyTo(it) } }
+            } catch (javaFailure: Exception) {
+                // Some machines block the JVM's own HTTPS (a proxy or antivirus the JDK trust store
+                // doesn't know, or a broken IPv6 route) while the system curl gets through. The
+                // checksum below still verifies whatever arrives.
+                logger.warn("Java download of $url failed (${javaFailure.message}); retrying with curl")
+                partial.delete()
+                val curl = ProcessBuilder(
+                    "curl", "-sSfL", "--retry", "3", "--connect-timeout", "30",
+                    "-o", partial.absolutePath, url.toString(),
+                ).redirectErrorStream(true).start()
+                val curlOutput = curl.inputStream.bufferedReader().readText()
+                if (curl.waitFor() != 0) {
+                    throw GradleException("Could not download $url with Java or curl: $curlOutput", javaFailure)
+                }
+            }
             val digest = MessageDigest.getInstance("SHA-256")
                 .digest(partial.readBytes()).joinToString("") { "%02x".format(it) }
             check(digest == sha256.get()) { "Checksum mismatch for $url" }
