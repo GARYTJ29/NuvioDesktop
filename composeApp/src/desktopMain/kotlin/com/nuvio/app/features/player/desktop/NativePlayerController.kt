@@ -2,6 +2,7 @@ package com.nuvio.app.features.player.desktop
 
 import androidx.compose.ui.graphics.Color
 import co.touchlab.kermit.Logger
+import com.nuvio.app.features.power.PowerMenu
 import com.nuvio.app.features.player.PlayerControlAddonSubtitleItem
 import com.nuvio.app.features.player.PlayerControlEpisodeItem
 import com.nuvio.app.features.player.PlayerControlFilterItem
@@ -34,6 +35,7 @@ import com.nuvio.app.features.player.inferForcedSubtitleTrack
 import com.nuvio.app.features.player.toStorageHexString
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import java.awt.Component
 import java.awt.event.WindowAdapter
@@ -60,6 +62,11 @@ internal class NativePlayerController(
     private val host: NativePlayerHost,
     private val nativeCreate: NativePlayerCreate = { hostViewPtr, source, headers, playWhenReady, positionMs, controlsUrl, decoder, rtx, rtxHdr, sink ->
         NativePlayerBridge.ensureLoaded()
+        if (DesktopHostOs.current == DesktopHostOs.WINDOWS) {
+            runCatching {
+                NativePlayerBridge.setFrameGenerationPreference(DesktopPlayerFrameGenerationStorage.loadMultiplier())
+            }
+        }
         NativePlayerBridge.create(hostViewPtr, source, headers, playWhenReady, positionMs, controlsUrl, decoder, rtx, rtxHdr, sink)
     },
     private val nativeDispose: (Long) -> Unit = NativePlayerBridge::dispose,
@@ -76,6 +83,9 @@ internal class NativePlayerController(
 
         /** Cap on waiting for the previous player's teardown so a hung one cannot block playback. */
         const val TEARDOWN_WAIT_MS = 5_000L
+
+        /** Overlay events that are not someone using it. */
+        val PassiveControlEvents = setOf("controlsReady", "parentalGuideComplete", "hideChrome", "fetchAddonSubtitles")
 
         @Volatile
         var rememberedVolumeLevel: Float = DesktopPlayerVolumeStorage.loadVolumeLevel() ?: 1f
@@ -510,6 +520,27 @@ internal class NativePlayerController(
         }
     }
 
+    /** Whether playback is paused, or null while there is no player to ask. */
+    val isPlaybackPaused: Boolean?
+        get() = handle.takeIf { it != 0L }?.let { current ->
+            runCatching { NativePlayerBridge.isPaused(current) }.getOrNull()
+        }
+
+    /** Shows a toast inside the player overlay, which covers the app's own toasts. */
+    fun showOverlayToast(message: String) {
+        runControlsScript(
+            "typeof showPlayerToast==='function'&&showPlayerToast(${Json.encodeToString(String.serializer(), message)})",
+        )
+    }
+
+    /** Runs [script] in the controls page. Windows only; a no-op until the player exists. */
+    fun runControlsScript(script: String) {
+        if (DesktopHostOs.current != DesktopHostOs.WINDOWS) return
+        val current = handle.takeIf { it != 0L } ?: return
+        runCatching { NativePlayerBridge.executeScript(current, script) }
+            .onFailure { error -> log.w(error) { "controls script failed handle=$current" } }
+    }
+
     fun setNowPlayingMetadata(title: String?, subtitle: String?, artworkUrl: String?) {
         if (DesktopHostOs.current != DesktopHostOs.MACOS) return
         currentNowPlayingTitle = title.orEmpty()
@@ -556,7 +587,11 @@ internal class NativePlayerController(
         if (type.shouldLogNativeControlEvent()) {
             log.d { "event received handle=$handle type=$type value=$value" }
         }
+        // Mouse and keys over the player go to the WebView, not to AWT, so the
+        // overlay's own events are how the idle check hears about them.
+        if (type !in PassiveControlEvents) ActiveDesktopPlayer.onUserActivity?.invoke()
         when (type) {
+            "powerMenu" -> PowerMenu.toggle()
             "cursorActivity" -> host.noteCursorActivity()
             "scrubChange" -> {
                 val handled = onScrubChange(value.toLong())
@@ -582,9 +617,16 @@ internal class NativePlayerController(
                     onDesktopFullscreenChanged()
                 }
             }
+            // A held-direction gamepad scrub: playback is held paused while the
+            // frame follows the target, and the scrubFinish that ends it is the
+            // real seek (see player-ui/gamepad.js).
+            "gamepadPreviewSeek" -> handle.takeIf { it != 0L }?.let { nativeSeekTo(it, value.toLong()) }
+            "gamepadSetPaused" -> handle.takeIf { it != 0L }?.let { NativePlayerBridge.setPaused(it, value != 0.0) }
             "dragWindow" -> NativePlayerBridge.beginWindowDrag(handle)
             "volumeChange" -> setFallbackVolume(value.toFloat())
             "volumeChangeTemporary" -> setTemporaryVolume(value.toFloat())
+            // The Windows bridge applied it already; remember it for the next video.
+            "frameGenerationChanged" -> DesktopPlayerFrameGenerationStorage.saveMultiplier(value.toInt())
             "setPlaybackSpeed" -> {
                 if (onEvent(type, value)) return
                 setPlaybackSpeed(value.toFloat())
@@ -1197,6 +1239,8 @@ private fun String.toPlaybackLogKey(): String {
 
 private fun String.shouldLogNativeControlEvent(): Boolean {
     val normalized = lowercase()
+    // Hover previews fire on every pointer move over the seek bar.
+    if (normalized == "seekhover" || normalized == "seekleave") return false
     return normalized.contains("audio") ||
         normalized.contains("subtitle") ||
         normalized.contains("speed") ||
