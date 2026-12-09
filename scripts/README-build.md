@@ -20,7 +20,7 @@ Ship or run the whole `dist\NuvioDesktop` folder; the exe does not work alone.
 
 ## Requirements
 
-- JDK 17+ (`JAVA_HOME` or `java` on PATH)
+- JDK 25+ (`build.bat` finds it in `NUVIO_JAVA_HOME`, `JAVA_HOME` or the usual install folders, so `JAVA_HOME` can stay on JDK 17 for Android). Install with `winget install EclipseAdoptium.Temurin.25.JDK`.
 - Visual Studio Build Tools with the "C++ x64 build tools" workload
 - `Microsoft.Web.WebView2` NuGet package in `%USERPROFILE%\.nuget\packages`
   (or pass `-Pnuvio.webview2.dir=...` via `gradle.properties`)
