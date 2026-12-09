@@ -627,6 +627,16 @@
     </div>
   </div>
 
+  <!-- YouTube streams play in YouTube's own player instead of mpv (see youtube-embed.html). -->
+  <section class="youtube-embed-layer" id="youtubeEmbedLayer" aria-label="YouTube player" hidden>
+    <iframe class="youtube-embed-frame" id="youtubeEmbedFrame" title="YouTube player"
+      allow="autoplay; encrypted-media; picture-in-picture" referrerpolicy="strict-origin-when-cross-origin"></iframe>
+    <nav class="youtube-embed-actions" aria-label="Player actions">
+      <button class="header-button" type="button" data-command="back" aria-label="Close player"><svg><use href="#icon-close"></use></svg></button>
+      <button class="header-button" type="button" data-command="toggleFullscreen" aria-label="Toggle fullscreen"><svg><use href="#icon-fullscreen"></use></svg></button>
+    </nav>
+  </section>
+
   <script src="loading-indicator.js"></script>
   <script src="party.js"></script>
   <script src="controls.js"></script>

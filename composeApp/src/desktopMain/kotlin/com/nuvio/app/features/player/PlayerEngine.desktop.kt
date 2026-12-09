@@ -23,6 +23,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.awt.SwingPanel
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -43,6 +44,12 @@ import com.nuvio.app.features.player.desktop.desktopFullscreenChanges
 import com.nuvio.app.features.audiosync.createDesktopAudioSyncFallback
 import com.nuvio.app.features.autosync.AutoSyncMpvCoordinator
 import com.nuvio.app.features.autosync.DesktopAutoSyncMpvPlatform
+import com.nuvio.app.features.streams.YouTubeHlsMaster
+import com.nuvio.app.features.streams.YouTubeStreamResolver
+import kotlinx.coroutines.launch
+import nuvio.composeapp.generated.resources.Res
+import nuvio.composeapp.generated.resources.youtube_resolution_failed
+import org.jetbrains.compose.resources.getString
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.drop
@@ -80,8 +87,16 @@ actual fun PlatformPlayerSurface(
         DesktopHostOs.current == DesktopHostOs.WINDOWS ||
         DesktopHostOs.current == DesktopHostOs.LINUX
     ) {
+        // mpv opens one URL, so a separate audio track (YouTube trailers give video and audio
+        // apart) joins the video in an EDL. Without it the video would play silent.
+        val playbackUrl = remember(sourceUrl, sourceAudioUrl) {
+            sourceAudioUrl
+                ?.takeIf { it.isNotBlank() && it != sourceUrl }
+                ?.let { audioUrl -> YouTubeHlsMaster.mpvEdlUrl(YouTubeHlsMaster.Selection(sourceUrl, audioUrl)) }
+                ?: sourceUrl
+        }
         NativePlayerSurface(
-            sourceUrl = sourceUrl,
+            requestedSourceUrl = playbackUrl,
             sourceAvailable = sourceAvailable,
             sourceHeaders = sourceHeaders,
             clearKeys = clearKeys,
@@ -115,7 +130,7 @@ actual fun PlatformPlayerSurface(
 
 @Composable
 private fun NativePlayerSurface(
-    sourceUrl: String,
+    requestedSourceUrl: String,
     sourceAvailable: Boolean,
     sourceHeaders: Map<String, String>,
     clearKeys: String?,
@@ -138,6 +153,11 @@ private fun NativePlayerSurface(
     val platformDensity = LocalNuvioPlatformDensity.current
     val host = remember { NativePlayerHost() }
     val controller = remember(host) { NativePlayerController(host) }
+    // A YouTube watch URL plays in YouTube's embedded player. When that refuses the video,
+    // mpv plays a stream URL extracted on the device instead.
+    var youTubeFallbackUrl by remember(requestedSourceUrl) { mutableStateOf<String?>(null) }
+    val sourceUrl = youTubeFallbackUrl ?: requestedSourceUrl
+    val youTubeFallbackScope = rememberCoroutineScope()
     val hostFirstPaintComplete = remember { mutableStateOf(false) }
     val hostFirstFullSizePaintComplete = remember { mutableStateOf(false) }
     val playbackHeaders = remember(sourceHeaders) { sanitizePlaybackHeaders(sourceHeaders) }
@@ -238,8 +258,23 @@ private fun NativePlayerSurface(
         (GamepadRouter.playerHandler as? PlayerGamepadHandler)?.setActive(gamepadConnected)
     }
 
-    DisposableEffect(controller, sourceAvailable, sourceUrl, playbackHeaders, clearKeys) {
+    DisposableEffect(controller, sourceAvailable, requestedSourceUrl, playbackHeaders, clearKeys) {
         onDispose { controller.dispose() }
+    }
+
+    DisposableEffect(controller, requestedSourceUrl) {
+        controller.onYouTubeEmbedFailed = { videoId ->
+            youTubeFallbackScope.launch {
+                val resolver = YouTubeStreamResolver.Default
+                val url = resolver.extractPlayerUrl(YouTubeStreamResolver.watchUrl(videoId))
+                if (url != null) {
+                    youTubeFallbackUrl = url
+                } else {
+                    latestOnError.value(getString(Res.string.youtube_resolution_failed))
+                }
+            }
+        }
+        onDispose { controller.onYouTubeEmbedFailed = null }
     }
 
     // The controls overlay owns the player shortcuts. After alt-tab, desktop

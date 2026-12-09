@@ -334,10 +334,50 @@
     send("back", 0);
   };
 
+  // --- YouTube embed -------------------------------------------------------
+  // YouTube streams play in YouTube's own player (controls.js, youtube-embed.html),
+  // so the overlay is hidden and presses go straight to that player:
+  // d-pad left/right or LT/RT seek (a held direction speeds up like the scrub),
+  // up/down change volume, A/START play or pause, Y/X speed up or down,
+  // R3 resets the speed, L3 toggles fullscreen and B leaves.
+  let youtubeSeekDir = 0;
+  let youtubeSeekRun = 0;
+  const youtubeSeekStep = (dir, repeat) => {
+    if (!repeat || dir !== youtubeSeekDir) youtubeSeekRun = 0;
+    youtubeSeekDir = dir;
+    youtubeSeekRun += 1;
+    let seconds = 10;
+    for (const [steps, step] of SEEK_RAMP) {
+      if (youtubeSeekRun > steps) seconds = step;
+    }
+    return dir * seconds;
+  };
+
+  const youtubePress = (name, repeat) => {
+    switch (name) {
+      case "LEFT": case "RIGHT": case "LT": case "RT":
+        youtubeEmbedCommand("seekBy", youtubeSeekStep(SEEK_BUTTONS[name], repeat));
+        return;
+      case "UP": youtubeEmbedCommand("volumeBy", 5); return;
+      case "DOWN": youtubeEmbedCommand("volumeBy", -5); return;
+      case "A": case "START": if (!repeat) youtubeEmbedCommand("toggle"); return;
+      case "Y": youtubeEmbedCommand("faster"); return;
+      case "X": youtubeEmbedCommand("slower"); return;
+      case "R3": youtubeEmbedCommand("resetSpeed"); return;
+      case "L3": if (!repeat) togglePlayerFullscreen(); return;
+      case "B": case "BACK": if (!repeat) leavePlayer(); return;
+      default: return;
+    }
+  };
+
   // --- bindings --------------------------------------------------------------
   const press =(name, { rb = false, repeat = false } = {}) => {
     held.add(name);
     document.documentElement.classList.add("gamepad-active");
+    if (youtubeEmbedActive()) {
+      youtubePress(name, repeat);
+      return;
+    }
     if (scrub && !(name in SEEK_BUTTONS)) scrubCommit();
     if (playbackErrorText()) {
       if (name === "B") leavePlayer();

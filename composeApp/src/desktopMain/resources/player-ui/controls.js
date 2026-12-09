@@ -4908,6 +4908,69 @@ if (overlayDirtyBridge) {
   if (document.fonts) document.fonts.addEventListener("loadingdone", markOverlayDirty);
 }
 
+// YouTube streams play in YouTube's embedded player instead of mpv. The native side sets
+// youtubeEmbedUrl to the loopback page that hosts it (youtube-embed.html); that page reports
+// its state as "youtube*" events, which go on to the native side like any other event.
+const youtubeEmbedLayer = document.getElementById("youtubeEmbedLayer");
+const youtubeEmbedFrame = document.getElementById("youtubeEmbedFrame");
+let youtubeEmbedUrl = "";
+let youtubeEmbedOrigin = "";
+let lastYouTubeCommandSeq = "";
+
+const syncYouTubeEmbed = url => {
+  const next = typeof url === "string" ? url : "";
+  if (next === youtubeEmbedUrl) return;
+  let origin = "";
+  try {
+    origin = next ? new URL(next).origin : "";
+  } catch (_) {
+    origin = "";
+  }
+  youtubeEmbedUrl = origin ? next : "";
+  youtubeEmbedOrigin = origin;
+  // Each embed session numbers its commands from 1 again.
+  lastYouTubeCommandSeq = "";
+  document.documentElement.classList.toggle("youtube-embed-active", Boolean(youtubeEmbedUrl));
+  if (youtubeEmbedLayer) youtubeEmbedLayer.hidden = !youtubeEmbedUrl;
+  if (youtubeEmbedFrame) youtubeEmbedFrame.src = youtubeEmbedUrl || "about:blank";
+};
+
+const youtubeEmbedActive = () => Boolean(youtubeEmbedOrigin);
+
+// Runs a command in youtube-embed.html; gamepad.js uses it directly.
+const youtubeEmbedCommand = (name, value = 0) => {
+  if (!youtubeEmbedOrigin || !youtubeEmbedFrame || !youtubeEmbedFrame.contentWindow) return;
+  youtubeEmbedFrame.contentWindow.postMessage(
+    { nuvioYouTubeCommand: name, value: Number(value) || 0 },
+    youtubeEmbedOrigin,
+  );
+};
+
+// The native side sends commands as "name:value:seq" and repeats the last one in every
+// update, so each seq runs once.
+const runYouTubeCommand = command => {
+  if (typeof command !== "string" || !command) return;
+  const [name, value, seq] = command.split(":");
+  if (!seq || seq === lastYouTubeCommandSeq) return;
+  lastYouTubeCommandSeq = seq;
+  youtubeEmbedCommand(name, value);
+};
+
+const applyPlayerControlsWithoutEmbed = window.playerControls;
+window.playerControls = nextState => {
+  applyPlayerControlsWithoutEmbed(nextState);
+  syncYouTubeEmbed(nextState && nextState.youtubeEmbedUrl);
+  runYouTubeCommand(nextState && nextState.youtubeCommand);
+};
+
+window.addEventListener("message", event => {
+  if (!youtubeEmbedOrigin || event.origin !== youtubeEmbedOrigin) return;
+  if (!youtubeEmbedFrame || event.source !== youtubeEmbedFrame.contentWindow) return;
+  const data = event.data;
+  if (!data || data.nuvioYouTube !== true || typeof data.type !== "string" || !data.type.startsWith("youtube")) return;
+  send(data.type, Number(data.value) || 0);
+});
+
 setProgress(0, 0, 0);
 focusShortcutRoot();
 render();
