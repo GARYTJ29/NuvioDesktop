@@ -72,6 +72,14 @@ set "JAVA_HOME=%BUILD_JDK%"
 set "PATH=%BUILD_JDK%\bin;%PATH%"
 echo [build] Using JDK %BUILD_JDK_VERSION% at %BUILD_JDK%
 
+REM Java checks HTTPS against its own certificate list, which lacks the root
+REM certificate of antivirus or proxy software that inspects HTTPS; Gradle then
+REM fails to download new dependencies with "PKIX path building failed". Use the
+REM Windows certificate store instead, the same one curl and browsers trust.
+REM Certificates are still verified. Applies to this build's JVMs only.
+REM Gradle daemons started without it are not reused (their JVM options differ).
+set "JAVA_TOOL_OPTIONS=-Djavax.net.ssl.trustStoreType=Windows-ROOT %JAVA_TOOL_OPTIONS%"
+
 REM --- Backend config (local-only, git-ignored) ----------------------------------
 REM Reads KEY=VALUE lines from scripts\nuvio.local.env (see nuvio.local.env.example)
 REM and exports them so Gradle bakes them into SupabaseConfig. Lines starting with
