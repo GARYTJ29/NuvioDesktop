@@ -43,8 +43,10 @@ import com.nuvio.app.features.player.desktop.desktopFullscreenChanges
 import com.nuvio.app.features.audiosync.createDesktopAudioSyncFallback
 import com.nuvio.app.features.autosync.AutoSyncMpvCoordinator
 import com.nuvio.app.features.autosync.DesktopAutoSyncMpvPlatform
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.withContext
 
 @Composable
 actual fun PlatformPlayerSurface(
@@ -52,6 +54,7 @@ actual fun PlatformPlayerSurface(
     sourceAudioUrl: String?,
     sourceHeaders: Map<String, String>,
     sourceResponseHeaders: Map<String, String>,
+    clearKeys: String?,
     externalSubtitles: List<com.nuvio.app.features.streams.StreamSubtitle>,
     streamType: String?,
     useYoutubeChunkedPlayback: Boolean,
@@ -81,6 +84,7 @@ actual fun PlatformPlayerSurface(
             sourceUrl = sourceUrl,
             sourceAvailable = sourceAvailable,
             sourceHeaders = sourceHeaders,
+            clearKeys = clearKeys,
             externalSubtitles = externalSubtitles,
             modifier = modifier,
             playWhenReady = playWhenReady,
@@ -114,6 +118,7 @@ private fun NativePlayerSurface(
     sourceUrl: String,
     sourceAvailable: Boolean,
     sourceHeaders: Map<String, String>,
+    clearKeys: String?,
     externalSubtitles: List<com.nuvio.app.features.streams.StreamSubtitle>,
     modifier: Modifier,
     playWhenReady: Boolean,
@@ -233,7 +238,7 @@ private fun NativePlayerSurface(
         (GamepadRouter.playerHandler as? PlayerGamepadHandler)?.setActive(gamepadConnected)
     }
 
-    DisposableEffect(controller, sourceAvailable, sourceUrl, playbackHeaders) {
+    DisposableEffect(controller, sourceAvailable, sourceUrl, playbackHeaders, clearKeys) {
         onDispose { controller.dispose() }
     }
 
@@ -255,6 +260,7 @@ private fun NativePlayerSurface(
         sourceAvailable,
         sourceUrl,
         playbackHeaders,
+        clearKeys,
         decoderPriority,
         nvidiaRtxSuperResolutionEnabled,
         nvidiaRtxHdrEnabled,
@@ -269,6 +275,7 @@ private fun NativePlayerSurface(
         controller.attach(
             sourceUrl = sourceUrl,
             sourceHeaders = playbackHeaders,
+            lavfOptions = clearKeys?.let(::clearKeyLavfOptions).orEmpty(),
             playWhenReady = playWhenReady,
             initialPositionMs = initialPositionMs,
             decoderPriority = decoderPriority,
@@ -306,10 +313,32 @@ private fun NativePlayerSurface(
         }
     }
 
+    val mprisPlayer = remember(controller) {
+        if (DesktopHostOs.current == DesktopHostOs.LINUX) {
+            LinuxMprisPlayer(onCommand = { command ->
+                controller.dispatchMediaPlayback(
+                    when (command) {
+                        LinuxMediaCommand.Play -> true
+                        LinuxMediaCommand.Pause, LinuxMediaCommand.Stop -> false
+                        LinuxMediaCommand.PlayPause -> null
+                    },
+                )
+            })
+        } else {
+            null
+        }
+    }
+
+    DisposableEffect(mprisPlayer) {
+        mprisPlayer?.start()
+        onDispose { mprisPlayer?.close() }
+    }
+
     LaunchedEffect(controller) {
         AppPresenceState.current.collect { snapshot ->
             val player = snapshot as? PresenceSnapshot.Player
             controller.setNowPlayingMetadata(player?.title, player?.episodeLabel, player?.posterUrl)
+            mprisPlayer?.setMetadata(player?.title, player?.episodeLabel, player?.posterUrl)
         }
     }
 
@@ -321,7 +350,13 @@ private fun NativePlayerSurface(
 
     LaunchedEffect(controller) {
         while (true) {
-            if (!controller.isReleasing) onSnapshot(controller.snapshot())
+            if (!controller.isReleasing) {
+                val (snapshot, paused) = withContext(Dispatchers.IO) {
+                    controller.snapshot() to controller.isPausedForMediaControls()
+                }
+                onSnapshot(snapshot)
+                mprisPlayer?.setPlaying(!paused)
+            }
             delay(250L)
         }
     }

@@ -19,7 +19,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -28,6 +30,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import com.nuvio.app.core.ui.themePalette
 import kotlinx.coroutines.launch
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.TimeMark
@@ -85,6 +88,9 @@ private val FocusRingGlide = spring<Float>(
 @Composable
 fun BoxScope.FocusRingOverlay() {
     val navigating by ControllerManager.isNavigationActive.collectAsState()
+    val palette = MaterialTheme.themePalette
+    val ringGradient = palette.accentGradient
+    val ringColor = palette.focusRing
     val target = FocusRingRegistry.current
     val visible = navigating && target != null
     val alpha by animateFloatAsState(
@@ -143,10 +149,16 @@ fun BoxScope.FocusRingOverlay() {
             bottom = bottom.value - origin.y + pad,
         )
         if (rect.width <= 0f || rect.height <= 0f) return@Canvas
+        // The theme accent, run across the ring itself rather than the whole overlay.
+        val ringBrush = if (ringGradient.size >= 2) {
+            Brush.linearGradient(ringGradient, start = Offset.Zero, end = Offset(rect.width, rect.height))
+        } else {
+            SolidColor(ringColor)
+        }
         translate(left = rect.left, top = rect.top) {
             drawOutline(
                 outline = shape.createOutline(Size(rect.width, rect.height), layoutDirection, this),
-                color = Color.White,
+                brush = ringBrush,
                 alpha = alpha,
                 style = Stroke(width = strokePx),
             )

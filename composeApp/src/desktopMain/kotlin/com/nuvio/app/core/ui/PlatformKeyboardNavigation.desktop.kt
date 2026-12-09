@@ -80,14 +80,16 @@ private fun replayEnterAsKeyEvent() {
     val target = resolveComposeInputComponent() ?: return
     target.requestFocusInWindow()
     val timestamp = System.currentTimeMillis()
-    focusManager.redispatchEvent(
-        target,
-        KeyEvent(target, KeyEvent.KEY_PRESSED, timestamp, 0, KeyEvent.VK_ENTER, KeyEvent.CHAR_UNDEFINED),
-    )
-    focusManager.redispatchEvent(
-        target,
-        KeyEvent(target, KeyEvent.KEY_RELEASED, timestamp, 0, KeyEvent.VK_ENTER, KeyEvent.CHAR_UNDEFINED),
-    )
+    javax.swing.SwingUtilities.invokeLater {
+        focusManager.redispatchEvent(
+            target,
+            KeyEvent(target, KeyEvent.KEY_PRESSED, timestamp, 0, KeyEvent.VK_ENTER, KeyEvent.CHAR_UNDEFINED),
+        )
+        focusManager.redispatchEvent(
+            target,
+            KeyEvent(target, KeyEvent.KEY_RELEASED, timestamp, 0, KeyEvent.VK_ENTER, KeyEvent.CHAR_UNDEFINED),
+        )
+    }
 }
 
 /**
@@ -140,6 +142,29 @@ private fun applyNavigationCursor(hidden: Boolean) {
         window.cursor = cursor
         resolveComposeInputComponent()?.cursor = cursor
     }
+    if (hidden) releasePointerHover()
+}
+
+private fun releasePointerHover() {
+    val pointer = runCatching { java.awt.MouseInfo.getPointerInfo()?.location }.getOrNull() ?: return
+    val queue = java.awt.Toolkit.getDefaultToolkit().systemEventQueue
+    java.awt.Window.getWindows().filter { it.isShowing }.forEach { window ->
+        val target = deepestMouseTarget(window) ?: return@forEach
+        val point = java.awt.Point(pointer)
+        javax.swing.SwingUtilities.convertPointFromScreen(point, target)
+        queue.postEvent(
+            MouseEvent(target, MouseEvent.MOUSE_EXITED, System.currentTimeMillis(), 0, point.x, point.y, 0, false),
+        )
+    }
+}
+
+private fun deepestMouseTarget(component: java.awt.Component): java.awt.Component? {
+    if (component is java.awt.Container) {
+        component.components.forEach { child ->
+            deepestMouseTarget(child)?.let { return it }
+        }
+    }
+    return component.takeIf { it.isVisible && it.mouseMotionListeners.isNotEmpty() }
 }
 
 @Composable

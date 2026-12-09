@@ -63,6 +63,13 @@ typedef struct mpv_event_end_file {
     int error;
 } mpv_event_end_file;
 
+typedef struct mpv_event_log_message {
+    const char *prefix;
+    const char *level;
+    const char *text;
+    int log_level;
+} mpv_event_log_message;
+
 typedef struct mpv_event {
     mpv_event_id event_id;
     int error;
@@ -994,6 +1001,10 @@ class WindowsMpvWebPlayer : public std::enable_shared_from_this<WindowsMpvWebPla
     };
 
 public:
+    // ClearKey keys for FFmpeg's DASH/MP4/HLS demuxers (see clearKeyLavfOptions), set before
+    // initialize() starts the UI thread that reads it. Never logged.
+    std::string lavfOptions;
+
     void initialize(
         HWND host,
         const std::string &sourceUrl,
@@ -1006,7 +1017,8 @@ public:
         bool nvidiaRtxSuperResolutionEnabled,
         bool nvidiaRtxHdrEnabled,
         jobject sink,
-        jmethodID method
+        jmethodID method,
+        jmethodID logMethodId
     ) {
         if (!host || !IsWindow(host)) {
             throw std::runtime_error("Unable to resolve the AWT host HWND for native playback.");
@@ -1015,6 +1027,7 @@ public:
         javaVm = vm;
         eventSink = sink;
         eventMethod = method;
+        logMethod = logMethodId;
         hostHwnd = host;
 
         auto initState = std::make_shared<InitializationState>();
@@ -1110,6 +1123,7 @@ public:
             eventSink = nullptr;
         }
         eventMethod = nullptr;
+        logMethod = nullptr;
         javaVm = nullptr;
     }
 
@@ -1628,6 +1642,7 @@ private:
     JavaVM *javaVm = nullptr;
     jobject eventSink = nullptr;
     jmethodID eventMethod = nullptr;
+    jmethodID logMethod = nullptr;
 
     std::atomic_bool controlsWebReady = false;
     std::atomic_bool layoutSubviewsPending = false;
@@ -1963,6 +1978,7 @@ private:
             }
             initialStartSeconds = initialPositionMs > 0 ? (double)initialPositionMs / 1000.0 : 0.0;
 
+            (void)api.requestLogMessages(mpv, "info");
             setMpvOptionStringLocked("config", "no");
             setMpvOptionStringLocked("osc", "no");
             setMpvOptionStringLocked("input-default-bindings", "yes");
@@ -2043,6 +2059,9 @@ private:
                     }
                 }
                 setMpvOptionStringLocked("http-header-fields", headers.c_str());
+            }
+            if (!lavfOptions.empty()) {
+                setMpvOptionStringLocked("demuxer-lavf-o", lavfOptions.c_str());
             }
 
             configureThumbfastLocked(sourceUrl);
@@ -2461,6 +2480,12 @@ private:
             if (event->event_id == MPV_EVENT_SHUTDOWN) {
                 return;
             }
+            if (event->event_id == MPV_EVENT_LOG_MESSAGE) {
+                const auto *message = static_cast<const mpv_event_log_message *>(event->data);
+                if (message) {
+                    sendPlayerLog(message->prefix, message->log_level, message->text);
+                }
+            }
             if (event->event_id == MPV_EVENT_VIDEO_RECONFIG) {
                 updateRtxVideoFilter();
             }
@@ -2504,6 +2529,25 @@ private:
         if (eventType) {
             env->DeleteLocalRef(eventType);
         }
+        if (didAttach) {
+            javaVm->DetachCurrentThread();
+        }
+    }
+
+    void sendPlayerLog(const char *prefix, int level, const char *text) {
+        if (!eventSink || !logMethod || !text) return;
+        bool didAttach = false;
+        JNIEnv *env = jniEnvDidAttach(&didAttach);
+        if (!env) return;
+
+        jstring prefixText = newJavaStringUtf8(env, prefix ? prefix : "");
+        jstring messageText = newJavaStringUtf8(env, text);
+        env->CallVoidMethod(eventSink, logMethod, prefixText, (jint)level, messageText);
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+        }
+        if (prefixText) env->DeleteLocalRef(prefixText);
+        if (messageText) env->DeleteLocalRef(messageText);
         if (didAttach) {
             javaVm->DetachCurrentThread();
         }
@@ -2897,6 +2941,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_create(
     jlong hostViewPtr,
     jstring sourceUrl,
     jobjectArray headerLines,
+    jstring lavfOptions,
     jboolean playWhenReady,
     jlong initialPositionMs,
     jstring controlsPageUrl,
@@ -2914,10 +2959,16 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_create(
 
     jobject eventSinkRef = nullptr;
     jmethodID eventMethod = nullptr;
+    jmethodID logMethod = nullptr;
     if (eventSink) {
         eventSinkRef = env->NewGlobalRef(eventSink);
         jclass eventSinkClass = env->GetObjectClass(eventSink);
         eventMethod = env->GetMethodID(eventSinkClass, "onPlayerEvent", "(Ljava/lang/String;D)V");
+        logMethod = env->GetMethodID(eventSinkClass, "onPlayerLog", "(Ljava/lang/String;ILjava/lang/String;)V");
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            logMethod = nullptr;
+        }
         env->DeleteLocalRef(eventSinkClass);
         if (!eventMethod) {
             if (eventSinkRef) env->DeleteGlobalRef(eventSinkRef);
@@ -2927,6 +2978,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_create(
     }
 
     auto player = std::make_shared<WindowsMpvWebPlayer>();
+    player->lavfOptions = jstringToUtf8(env, lavfOptions);
     try {
         player->initialize(
             hostHwnd,
@@ -2940,7 +2992,8 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_create(
             nvidiaRtxSuperResolutionEnabled == JNI_TRUE,
             nvidiaRtxHdrEnabled == JNI_TRUE,
             eventSinkRef,
-            eventMethod
+            eventMethod,
+            logMethod
         );
     } catch (const std::exception &error) {
         player->shutdown();

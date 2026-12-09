@@ -2,7 +2,6 @@ package com.nuvio.app.features.streams
 
 import co.touchlab.kermit.Logger
 import com.nuvio.app.core.build.AppFeaturePolicy
-import com.nuvio.app.core.build.TrailerPlaybackMode
 import com.nuvio.app.features.addons.httpGetText
 import com.nuvio.app.features.trailer.TrailerPlaybackResolver
 import com.nuvio.app.isDesktop
@@ -36,7 +35,7 @@ class YouTubeStreamResolver(
     companion object {
         val Default: YouTubeStreamResolver by lazy {
             YouTubeStreamResolver(
-                inAppPlaybackEnabled = AppFeaturePolicy.youTubeStreamPlaybackMode == TrailerPlaybackMode.IN_APP,
+                inAppPlaybackEnabled = AppFeaturePolicy.youTubeTrailerPlaybackEnabled,
                 toPlayerUrl = { masterUrl -> if (isDesktop) mpvSingleVariantUrl(masterUrl) else masterUrl },
                 extractSingleUrl = { url -> TrailerPlaybackResolver.resolveSingleUrlFromYouTubeUrl(url) },
             )

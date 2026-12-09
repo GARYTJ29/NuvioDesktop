@@ -19,9 +19,7 @@ expect object AppFeaturePolicy {
     /** Built-in Usenet sources and NZB playback; needs the Usenet engine, which runs only on Android. */
     val usenetEnabled: Boolean
     val trailerPlaybackMode: TrailerPlaybackMode
-
-    /** How addon streams that only carry a YouTube id play; independent of trailer playback. */
-    val youTubeStreamPlaybackMode: TrailerPlaybackMode
+    val youTubeTrailerPlaybackEnabled: Boolean
     val heroTrailerPlaybackSupported: Boolean
     val inAppUpdaterEnabled: Boolean
     val imdbRatingLogoEnabled: Boolean

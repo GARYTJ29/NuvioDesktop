@@ -1,6 +1,10 @@
 package com.nuvio.app.core.ui
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.BringIntoViewSpec
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -20,6 +24,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.Dp
@@ -41,33 +46,76 @@ import kotlin.concurrent.Volatile
 fun Modifier.nuvioFocusBorder(
     shape: Shape,
     borderWidth: Dp = 3.dp,
+): Modifier = if (!isDesktop) this else focusRingReporter(shape, focusedOverride = null)
+
+/**
+ * Like the overload above, but for an element whose focus lives elsewhere (for example on a
+ * clickable parent): [focused] says when to show the ring, and the ring takes this element's
+ * bounds and [shape].
+ */
+@Suppress("UNUSED_PARAMETER")
+fun Modifier.nuvioFocusBorder(
+    shape: Shape,
+    focused: Boolean,
+    borderWidth: Dp = 3.dp,
+): Modifier = if (!isDesktop) this else focusRingReporter(shape, focusedOverride = focused)
+
+private fun Modifier.focusRingReporter(
+    shape: Shape,
+    focusedOverride: Boolean?,
 ): Modifier = composed {
-    if (!isDesktop) return@composed this
     val owner = remember { Any() }
-    var focused by remember { mutableStateOf(false) }
+    var selfFocused by remember { mutableStateOf(false) }
     var bounds by remember { mutableStateOf(Rect.Zero) }
     val latestShape by rememberUpdatedState(shape)
+    val focused = focusedOverride ?: selfFocused
+    val latestFocused by rememberUpdatedState(focused)
     fun report() {
-        if (focused && bounds.width > 0f && bounds.height > 0f) {
+        if (latestFocused && bounds.width > 0f && bounds.height > 0f) {
             FocusRingRegistry.reportCompose(FocusRingTarget(owner, bounds, latestShape))
         } else {
             FocusRingRegistry.clearCompose(owner)
         }
     }
+    LaunchedEffect(focused, shape) { report() }
     DisposableEffect(owner) {
         onDispose { FocusRingRegistry.clearCompose(owner) }
     }
     this
-        .onFocusChanged {
-            focused = it.isFocused
-            report()
-        }
+        .then(
+            if (focusedOverride == null) {
+                Modifier.onFocusChanged { selfFocused = it.isFocused }
+            } else {
+                Modifier
+            },
+        )
         .onGloballyPositioned { coordinates ->
             if (!coordinates.isAttached) return@onGloballyPositioned
             val position = coordinates.positionInRoot()
             bounds = Rect(position, Size(coordinates.size.width.toFloat(), coordinates.size.height.toFloat()))
-            if (focused) report()
+            if (latestFocused) report()
         }
+}
+
+/**
+ * Scrolls a focused element into view with a gap from the container's edge, so the focus ring
+ * and some of the next item stay visible.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun rememberFocusBringIntoViewSpec(): BringIntoViewSpec {
+    val current = LocalBringIntoViewSpec.current
+    if (!isDesktop) return current
+    val margin = with(LocalDensity.current) { 48.dp.toPx() }
+    return remember(margin) { EdgeMarginBringIntoViewSpec(margin) }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+private class EdgeMarginBringIntoViewSpec(private val margin: Float) : BringIntoViewSpec {
+    override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
+        val edge = if (size + margin * 2 <= containerSize) margin else 0f
+        return super.calculateScrollDistance(offset - edge, size + edge * 2, containerSize)
+    }
 }
 
 /**
