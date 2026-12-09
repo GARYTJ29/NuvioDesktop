@@ -76,13 +76,6 @@ typedef struct mpv_event {
     uint64_t reply_userdata;
     void *data;
 } mpv_event;
-
-typedef struct mpv_event_log_message {
-    const char *prefix;
-    const char *level;
-    const char *text;
-    int log_level;
-} mpv_event_log_message;
 }
 
 namespace {
@@ -2072,9 +2065,7 @@ private:
             }
             // vf_dlssfg reports at info level that it started, and at warn
             // level why it turned itself off; both drive the controls' FG button.
-            if (fgAvailable) {
-                api.requestLogMessages(mpv, "info");
-            }
+            // Info-level log messages are already requested right after mpv_create.
 
             std::vector<const char *> loadCommand = {"loadfile", sourceUrl.c_str()};
             std::string loadOptions;
@@ -2484,13 +2475,11 @@ private:
                 const auto *message = static_cast<const mpv_event_log_message *>(event->data);
                 if (message) {
                     sendPlayerLog(message->prefix, message->log_level, message->text);
+                    handleMpvLogMessage(*message);
                 }
             }
             if (event->event_id == MPV_EVENT_VIDEO_RECONFIG) {
                 updateRtxVideoFilter();
-            }
-            if (event->event_id == MPV_EVENT_LOG_MESSAGE && event->data) {
-                handleMpvLogMessage(*static_cast<mpv_event_log_message *>(event->data));
             }
             if (event->event_id == MPV_EVENT_END_FILE) {
                 const auto *end = static_cast<const mpv_event_end_file *>(event->data);
