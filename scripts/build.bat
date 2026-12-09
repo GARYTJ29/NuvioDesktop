@@ -19,7 +19,7 @@ REM changing an expect/actual declaration, rerun with "clean". Release builds
 REM always use the safe mode.
 REM
 REM Requirements (see scripts\README-build.md):
-REM   - JDK 17+ (JAVA_HOME or java on PATH)
+REM   - JDK 25+ (found automatically, see "Java check" below)
 REM   - Visual Studio Build Tools with the C++ x64 toolchain (player bridge DLL)
 REM   - Microsoft.Web.WebView2 NuGet package in %USERPROFILE%\.nuget\packages
 REM ---------------------------------------------------------------------------
@@ -49,17 +49,28 @@ set "GRADLE_ARGS="
 if "%FAST_IC%"=="1" set "GRADLE_ARGS=-Pkotlin.internal.incremental.enableUnsafeOptimizationsForMultiplatform=true"
 
 REM --- Java check -------------------------------------------------------------
-if defined JAVA_HOME (
-    if not exist "%JAVA_HOME%\bin\java.exe" (
-        echo [build] JAVA_HOME is set but "%JAVA_HOME%\bin\java.exe" does not exist.
-        goto :fail
-    )
-) else (
-    where java >nul 2>nul || (
-        echo [build] Java not found. Install JDK 17+ and set JAVA_HOME.
-        goto :fail
-    )
+REM The desktop app needs JDK %MIN_JDK%+ (upstream's desktop release builds use 25;
+REM the code calls JDK 19+ APIs, and jpackage bundles the build JDK as the app's
+REM runtime). The first JDK found that is new enough is used for this build only:
+REM   1. NUVIO_JAVA_HOME   2. JAVA_HOME
+REM   3. %ProgramFiles%\Eclipse Adoptium, Microsoft, Java, Zulu  4. %USERPROFILE%\.jdks
+REM JAVA_HOME can stay pointed at JDK 17 for Android work.
+set "MIN_JDK=25"
+set "BUILD_JDK="
+if defined NUVIO_JAVA_HOME call :try_jdk "%NUVIO_JAVA_HOME%"
+if not defined BUILD_JDK if defined JAVA_HOME call :try_jdk "%JAVA_HOME%"
+if not defined BUILD_JDK for %%R in ("%ProgramFiles%\Eclipse Adoptium" "%ProgramFiles%\Microsoft" "%ProgramFiles%\Java" "%ProgramFiles%\Zulu" "%USERPROFILE%\.jdks") do (
+    if exist "%%~R" for /d %%J in ("%%~R\*") do if not defined BUILD_JDK call :try_jdk "%%~J"
 )
+if not defined BUILD_JDK (
+    echo [build] No JDK %MIN_JDK% or newer found.
+    echo [build]          Install one, for example:  winget install EclipseAdoptium.Temurin.25.JDK
+    echo [build]          or set NUVIO_JAVA_HOME to a JDK %MIN_JDK%+ folder.
+    goto :fail
+)
+set "JAVA_HOME=%BUILD_JDK%"
+set "PATH=%BUILD_JDK%\bin;%PATH%"
+echo [build] Using JDK %BUILD_JDK_VERSION% at %BUILD_JDK%
 
 REM --- Backend config (local-only, git-ignored) ----------------------------------
 REM Reads KEY=VALUE lines from scripts\nuvio.local.env (see nuvio.local.env.example)
@@ -148,3 +159,23 @@ echo.
 echo [build] FAILED.
 popd
 endlocal & exit /b 1
+
+REM --- :try_jdk <folder> ----------------------------------------------------------
+REM Sets BUILD_JDK and BUILD_JDK_VERSION when <folder> is a JDK of at least
+REM MIN_JDK, read from its "release" file (JAVA_VERSION="25.0.5").
+:try_jdk
+set "CAND=%~1"
+if not exist "%CAND%\bin\java.exe" exit /b 0
+if not exist "%CAND%\bin\jpackage.exe" exit /b 0
+if not exist "%CAND%\release" exit /b 0
+set "CAND_VERSION="
+for /f "usebackq tokens=2 delims==" %%V in (`findstr /b "JAVA_VERSION=" "%CAND%\release"`) do set "CAND_VERSION=%%~V"
+if not defined CAND_VERSION exit /b 0
+set "CAND_MAJOR="
+for /f "tokens=1 delims=." %%M in ("%CAND_VERSION%") do set "CAND_MAJOR=%%M"
+set /a CAND_MAJOR_NUM=CAND_MAJOR 2>nul
+if %CAND_MAJOR_NUM% GEQ %MIN_JDK% (
+    set "BUILD_JDK=%CAND%"
+    set "BUILD_JDK_VERSION=%CAND_VERSION%"
+)
+exit /b 0
