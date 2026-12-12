@@ -7,8 +7,17 @@
 #include <dwmapi.h>
 #include <shlobj.h>
 #include <wrl.h>
+#include <wrl/wrappers/corewrappers.h>
 #include <WebView2.h>
 #include <jni.h>
+// System Media Transport Controls: hardware media keys, Bluetooth headsets and
+// the Windows media flyout reach the player through this.
+#include <roapi.h>
+#include <windows.foundation.h>
+#include <windows.media.h>
+#include <windows.storage.streams.h>
+#include <systemmediatransportcontrolsinterop.h>
+#pragma comment(lib, "runtimeobject.lib")
 
 #include <algorithm>
 #include <atomic>
@@ -62,6 +71,9 @@ typedef struct mpv_event_end_file {
     mpv_end_file_reason reason;
     int error;
 } mpv_event_end_file;
+
+// Values from mpv's client.h (mpv_log_level).
+enum { MPV_LOG_LEVEL_ERROR = 20 };
 
 typedef struct mpv_event_log_message {
     const char *prefix;
@@ -750,6 +762,10 @@ MpvApi &mpvApi() {
 }
 
 class WindowsMpvWebPlayer;
+// Windows keeps one media session per top-level window, and a trailer player and
+// the main player can live in the same window. The newest player owns it: only
+// the owner answers media buttons and only the owner may close the session.
+std::atomic<WindowsMpvWebPlayer *> gMediaSessionOwner{nullptr};
 LRESULT CALLBACK messageWindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
 LRESULT CALLBACK containerWindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
 
@@ -1152,6 +1168,45 @@ public:
     void requestFocus() {
         postUiTask([self = shared_from_this()]() {
             self->focusNativeControls();
+        });
+    }
+
+    // Called every 250 ms. enabled is the user's setting: off closes the session
+    // so media keys and headphone buttons go to other apps. playing is the app's
+    // view (the YouTube embed plays outside mpv, so mpv's pause flag is not the
+    // truth); Windows reads it to decide whether a play/pause key means Play or Pause.
+    void updateMediaSession(bool enabled, bool playing) {
+        int next = !enabled ? 2 : (playing ? 1 : 0);
+        if (mediaSessionState.exchange(next) == next) return;
+        postUiTask([self = shared_from_this(), enabled, playing]() {
+            if (self->shuttingDown.load()) return;
+            if (!enabled) {
+                self->teardownMediaSession();
+                return;
+            }
+            if (!self->mediaControls) self->setupMediaSession();
+            if (!self->mediaControls) return;
+            if (!self->claimMediaSession()) {
+                // Not ours to show: forget it so it is pushed again once we own it.
+                self->mediaSessionState.store(-1);
+                return;
+            }
+            self->mediaControls->put_PlaybackStatus(
+                playing ? ABI::Windows::Media::MediaPlaybackStatus_Playing
+                        : ABI::Windows::Media::MediaPlaybackStatus_Paused
+            );
+        });
+    }
+
+    void setNowPlayingMetadata(const std::string &title, const std::string &subtitle, const std::string &artworkUrl) {
+        postUiTask([self = shared_from_this(), title = toWide(title), subtitle = toWide(subtitle), artworkUrl = toWide(artworkUrl)]() {
+            if (self->shuttingDown.load()) return;
+            self->mediaTitle = title;
+            self->mediaSubtitle = subtitle;
+            self->mediaArtworkUrl = artworkUrl;
+            if (self->mediaControls && self->claimMediaSession()) {
+                self->applyMediaMetadata();
+            }
         });
     }
 
@@ -1594,6 +1649,15 @@ private:
     EventRegistrationToken messageToken = {};
     EventRegistrationToken acceleratorToken = {};
 
+    // Media session (UI thread only, except mediaSessionState).
+    ComPtr<ABI::Windows::Media::ISystemMediaTransportControls> mediaControls;
+    EventRegistrationToken mediaButtonToken = {};
+    // What the app last asked for: -1 unknown, 0 paused, 1 playing, 2 session off.
+    std::atomic_int mediaSessionState{-1};
+    std::wstring mediaTitle;
+    std::wstring mediaSubtitle;
+    std::wstring mediaArtworkUrl;
+
     std::mutex uiTaskMutex;
     std::deque<std::function<void()>> uiTasks;
 
@@ -1761,6 +1825,7 @@ private:
         if (messageHwnd) {
             KillTimer(messageHwnd, NUVIO_TIMER_ID);
         }
+        teardownMediaSession();
         if (webView && messageToken.value != 0) {
             webView->remove_WebMessageReceived(messageToken);
             messageToken.value = 0;
@@ -1788,6 +1853,178 @@ private:
             OleUninitialize();
             didOleInitialize = false;
         }
+    }
+
+    // Registers the player with Windows' System Media Transport Controls for the
+    // top-level window, so keyboard media keys, Bluetooth headsets (AirPods) and
+    // the media flyout control it. Opened on the first updateMediaSession with
+    // the setting on. Failure only loses media keys, so it is logged, never
+    // thrown. UI thread.
+    void setupMediaSession() {
+        using namespace ABI::Windows::Media;
+        using Microsoft::WRL::Wrappers::HStringReference;
+
+        HWND root = hostHwnd ? GetAncestor(hostHwnd, GA_ROOT) : nullptr;
+        if (!root) return;
+
+        ComPtr<ISystemMediaTransportControlsInterop> interop;
+        HRESULT hr = RoGetActivationFactory(
+            HStringReference(RuntimeClass_Windows_Media_SystemMediaTransportControls).Get(),
+            IID_PPV_ARGS(&interop)
+        );
+        if (FAILED(hr)) {
+            logMediaSessionFailure("RoGetActivationFactory(SystemMediaTransportControls)", hr);
+            return;
+        }
+        ComPtr<ISystemMediaTransportControls> controls;
+        hr = interop->GetForWindow(root, IID_PPV_ARGS(&controls));
+        if (FAILED(hr)) {
+            logMediaSessionFailure("ISystemMediaTransportControlsInterop::GetForWindow", hr);
+            return;
+        }
+
+        using ButtonHandler = ABI::Windows::Foundation::ITypedEventHandler<
+            SystemMediaTransportControls *, SystemMediaTransportControlsButtonPressedEventArgs *>;
+        std::weak_ptr<WindowsMpvWebPlayer> weak = shared_from_this();
+        // Agile (FtmBase): Windows raises ButtonPressed on a thread-pool thread.
+        auto handler = Microsoft::WRL::Callback<Microsoft::WRL::Implements<
+            Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>, ButtonHandler, Microsoft::WRL::FtmBase>>(
+            [weak](ISystemMediaTransportControls *, ISystemMediaTransportControlsButtonPressedEventArgs *args) -> HRESULT {
+                SystemMediaTransportControlsButton button;
+                if (!args || FAILED(args->get_Button(&button))) return S_OK;
+                if (auto self = weak.lock()) self->onMediaButton(button);
+                return S_OK;
+            }
+        );
+        if (!handler) return;
+        hr = controls->add_ButtonPressed(handler.Get(), &mediaButtonToken);
+        if (FAILED(hr)) {
+            logMediaSessionFailure("SystemMediaTransportControls::add_ButtonPressed", hr);
+            return;
+        }
+
+        mediaControls = controls;
+        gMediaSessionOwner.store(this);
+        enableMediaSession();
+        mediaControls->put_PlaybackStatus(MediaPlaybackStatus_Stopped);
+        applyMediaMetadata();
+    }
+
+    void enableMediaSession() {
+        mediaControls->put_IsEnabled(true);
+        mediaControls->put_IsPlayEnabled(true);
+        mediaControls->put_IsPauseEnabled(true);
+        mediaControls->put_IsStopEnabled(true);
+        mediaControls->put_IsNextEnabled(true);
+        mediaControls->put_IsPreviousEnabled(true);
+        mediaControls->put_IsFastForwardEnabled(true);
+        mediaControls->put_IsRewindEnabled(true);
+    }
+
+    // Takes the window's media session if nobody holds it, e.g. after the newer
+    // player that took it over has closed. True when this player owns it. UI thread.
+    bool claimMediaSession() {
+        if (!mediaControls) return false;
+        WindowsMpvWebPlayer *expected = nullptr;
+        if (gMediaSessionOwner.compare_exchange_strong(expected, this)) {
+            enableMediaSession();
+            applyMediaMetadata();
+            return true;
+        }
+        return expected == this;
+    }
+
+    void applyMediaMetadata() {
+        using namespace ABI::Windows::Media;
+        using Microsoft::WRL::Wrappers::HStringReference;
+        if (!mediaControls) return;
+
+        ComPtr<ISystemMediaTransportControlsDisplayUpdater> updater;
+        if (FAILED(mediaControls->get_DisplayUpdater(&updater)) || !updater) return;
+        updater->ClearAll();
+        updater->put_Type(MediaPlaybackType_Video);
+        ComPtr<IVideoDisplayProperties> video;
+        if (SUCCEEDED(updater->get_VideoProperties(&video)) && video) {
+            const std::wstring title = mediaTitle.empty() ? std::wstring(L"Nuvio") : mediaTitle;
+            video->put_Title(HStringReference(title.c_str(), (UINT32)title.size()).Get());
+            if (!mediaSubtitle.empty()) {
+                video->put_Subtitle(HStringReference(mediaSubtitle.c_str(), (UINT32)mediaSubtitle.size()).Get());
+            }
+        }
+        if (!mediaArtworkUrl.empty()) {
+            ComPtr<ABI::Windows::Foundation::IUriRuntimeClassFactory> uriFactory;
+            ComPtr<ABI::Windows::Foundation::IUriRuntimeClass> uri;
+            ComPtr<ABI::Windows::Storage::Streams::IRandomAccessStreamReferenceStatics> streamStatics;
+            ComPtr<ABI::Windows::Storage::Streams::IRandomAccessStreamReference> thumbnail;
+            if (SUCCEEDED(RoGetActivationFactory(
+                    HStringReference(RuntimeClass_Windows_Foundation_Uri).Get(), IID_PPV_ARGS(&uriFactory))) &&
+                SUCCEEDED(uriFactory->CreateUri(
+                    HStringReference(mediaArtworkUrl.c_str(), (UINT32)mediaArtworkUrl.size()).Get(), &uri)) &&
+                SUCCEEDED(RoGetActivationFactory(
+                    HStringReference(RuntimeClass_Windows_Storage_Streams_RandomAccessStreamReference).Get(),
+                    IID_PPV_ARGS(&streamStatics))) &&
+                SUCCEEDED(streamStatics->CreateFromUri(uri.Get(), &thumbnail))) {
+                updater->put_Thumbnail(thumbnail.Get());
+            }
+        }
+        updater->Update();
+    }
+
+    // Any thread (Windows' thread pool). Play/Pause go through the app as
+    // mediaPlay/mediaPause so party sync and the YouTube embed see them; the
+    // skip buttons seek like the arrow keys, as on macOS.
+    void onMediaButton(ABI::Windows::Media::SystemMediaTransportControlsButton button) {
+        using namespace ABI::Windows::Media;
+        const char *eventType = nullptr;
+        switch (button) {
+            case SystemMediaTransportControlsButton_Play:
+                eventType = "mediaPlay";
+                break;
+            case SystemMediaTransportControlsButton_Pause:
+            case SystemMediaTransportControlsButton_Stop:
+                eventType = "mediaPause";
+                break;
+            case SystemMediaTransportControlsButton_Next:
+            case SystemMediaTransportControlsButton_FastForward:
+                eventType = "keyboardSeekForward";
+                break;
+            case SystemMediaTransportControlsButton_Previous:
+            case SystemMediaTransportControlsButton_Rewind:
+                eventType = "keyboardSeekBack";
+                break;
+            default:
+                return;
+        }
+        postUiTask([self = shared_from_this(), type = std::string(eventType)]() {
+            if (self->shuttingDown.load() || gMediaSessionOwner.load() != self.get()) return;
+            self->sendPlayerEvent(type, 0.0);
+        });
+    }
+
+    // UI thread. Closes the session only if this player still owns it, so a
+    // trailer player closing does not hide the main player's session.
+    void teardownMediaSession() {
+        if (!mediaControls) return;
+        if (mediaButtonToken.value != 0) {
+            mediaControls->remove_ButtonPressed(mediaButtonToken);
+            mediaButtonToken.value = 0;
+        }
+        WindowsMpvWebPlayer *expected = this;
+        if (gMediaSessionOwner.compare_exchange_strong(expected, nullptr)) {
+            mediaControls->put_PlaybackStatus(ABI::Windows::Media::MediaPlaybackStatus_Closed);
+            ComPtr<ABI::Windows::Media::ISystemMediaTransportControlsDisplayUpdater> updater;
+            if (SUCCEEDED(mediaControls->get_DisplayUpdater(&updater)) && updater) {
+                updater->ClearAll();
+                updater->Update();
+            }
+            mediaControls->put_IsEnabled(false);
+        }
+        mediaControls.Reset();
+    }
+
+    void logMediaSessionFailure(const char *step, HRESULT hr) {
+        std::string message = hresultMessage(step, hr) + " (media keys unavailable)";
+        sendPlayerLog("nuvio-media-session", 30, message.c_str());
     }
 
     void postUiTask(std::function<void()> task) {
@@ -3059,6 +3296,26 @@ extern "C" JNIEXPORT void JNICALL
 Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_requestFocus(JNIEnv *, jobject, jlong handle) {
     auto player = playerFromHandle(handle);
     if (player) player->requestFocus();
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_updateMediaSession(JNIEnv *, jobject, jlong handle, jboolean enabled, jboolean playing) {
+    auto player = playerFromHandle(handle);
+    if (player) player->updateMediaSession(enabled == JNI_TRUE, playing == JNI_TRUE);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setNowPlayingMetadata(
+    JNIEnv *env,
+    jobject,
+    jlong handle,
+    jstring title,
+    jstring subtitle,
+    jstring artworkUrl
+) {
+    auto player = playerFromHandle(handle);
+    if (!player) return;
+    player->setNowPlayingMetadata(jstringToUtf8(env, title), jstringToUtf8(env, subtitle), jstringToUtf8(env, artworkUrl));
 }
 
 extern "C" JNIEXPORT void JNICALL

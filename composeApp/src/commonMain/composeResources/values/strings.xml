@@ -2268,6 +2268,8 @@
     <string name="settings_playback_nvidia_rtx_super_resolution_desc">Upscale low-resolution video using NVIDIA RTX AI Super Resolution.</string>
     <string name="settings_playback_nvidia_rtx_hdr">RTX Video HDR</string>
     <string name="settings_playback_nvidia_rtx_hdr_desc">Converts SDR video to HDR output using NVIDIA RTX AI for better contrast, colors and brightness. Requires Windows HDR enabled and an HDR-capable display.</string>
+    <string name="settings_playback_system_media_controls">Headphone and media key controls</string>
+    <string name="settings_playback_system_media_controls_desc">Let headphones (AirPods, Bluetooth headsets) and keyboard media keys play, pause and skip in the player. Turn off to leave them to other apps such as Spotify.</string>
     <!-- Playback settings iOS video output -->
     <string name="settings_playback_ios_video_output">iOS VIDEO OUTPUT</string>
     <string name="settings_playback_ios_hardware_decoder">Hardware decoder</string>

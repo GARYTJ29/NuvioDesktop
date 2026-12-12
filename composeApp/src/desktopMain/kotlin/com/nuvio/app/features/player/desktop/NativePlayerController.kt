@@ -713,7 +713,7 @@ internal class NativePlayerController(
     }
 
     fun setNowPlayingMetadata(title: String?, subtitle: String?, artworkUrl: String?) {
-        if (DesktopHostOs.current != DesktopHostOs.MACOS) return
+        if (DesktopHostOs.current != DesktopHostOs.MACOS && DesktopHostOs.current != DesktopHostOs.WINDOWS) return
         currentNowPlayingTitle = title.orEmpty()
         currentNowPlayingSubtitle = subtitle.orEmpty()
         currentArtworkUrl = artworkUrl.orEmpty()
@@ -730,6 +730,15 @@ internal class NativePlayerController(
     fun isPausedForMediaControls(): Boolean = youTubeEmbed?.let { it.state != YouTubeEmbedSession.PLAYING }
         ?: readState(true) { current ->
         NativePlayerBridge.isPaused(current) || NativePlayerBridge.isEnded(current)
+    }
+
+    /**
+     * Windows: opens or closes the system media session (media keys, headphone buttons) as the
+     * setting says, and keeps its playing/paused state in step with the app.
+     */
+    fun updateMediaSession(enabled: Boolean, playing: Boolean) {
+        if (DesktopHostOs.current != DesktopHostOs.WINDOWS || releaseRequested) return
+        readState(Unit) { current -> NativePlayerBridge.updateMediaSession(current, enabled, playing) }
     }
 
     fun dispatchMediaPlayback(play: Boolean?) {
@@ -817,6 +826,9 @@ internal class NativePlayerController(
             // real seek (see player-ui/gamepad.js).
             "gamepadPreviewSeek" -> handle.takeIf { it != 0L }?.let { nativeSeekTo(it, value.toLong()) }
             "gamepadSetPaused" -> handle.takeIf { it != 0L }?.let { NativePlayerBridge.setPaused(it, value != 0.0) }
+            // Windows media session: keyboard media keys, Bluetooth headsets, the media flyout.
+            "mediaPlay" -> dispatchMediaPlayback(true)
+            "mediaPause" -> dispatchMediaPlayback(false)
             "dragWindow" -> NativePlayerBridge.beginWindowDrag(handle)
             "volumeChange" -> setFallbackVolume(value.toFloat())
             "volumeChangeTemporary" -> setTemporaryVolume(value.toFloat())

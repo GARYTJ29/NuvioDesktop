@@ -129,6 +129,8 @@ internal actual object PlayerSettingsStorage {
     private const val iosGammaKey = "ios_gamma"
     private const val nvidiaRtxSuperResolutionEnabledKey = "nvidia_rtx_super_resolution_enabled"
     private const val nvidiaRtxHdrEnabledKey = "nvidia_rtx_hdr_enabled"
+    // Not in syncKeys: whether headphones control playback is a per-device choice.
+    private const val systemMediaControlsEnabledKey = "system_media_controls_enabled"
     private val syncKeys = listOf(
         showLoadingOverlayKey,
         showPlayerLoadingStatusKey,
@@ -469,6 +471,8 @@ internal actual object PlayerSettingsStorage {
     actual fun saveNvidiaRtxSuperResolutionEnabled(enabled: Boolean) = saveBoolean(nvidiaRtxSuperResolutionEnabledKey, enabled)
     actual fun loadNvidiaRtxHdrEnabled(): Boolean? = loadBoolean(nvidiaRtxHdrEnabledKey)
     actual fun saveNvidiaRtxHdrEnabled(enabled: Boolean) = saveBoolean(nvidiaRtxHdrEnabledKey, enabled)
+    actual fun loadSystemMediaControlsEnabled(): Boolean? = loadBoolean(systemMediaControlsEnabledKey)
+    actual fun saveSystemMediaControlsEnabled(enabled: Boolean) = saveBoolean(systemMediaControlsEnabledKey, enabled)
 
     private fun scoped(key: String): String = ProfileScopedKey.of(key)
     private fun loadString(key: String): String? = store.getString(scoped(key))

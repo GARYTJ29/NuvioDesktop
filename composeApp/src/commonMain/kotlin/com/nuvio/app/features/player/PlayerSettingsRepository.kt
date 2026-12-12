@@ -130,6 +130,8 @@ data class PlayerSettingsUiState(
     val iosGamma: Int = 0,
     val nvidiaRtxSuperResolutionEnabled: Boolean = false,
     val nvidiaRtxHdrEnabled: Boolean = false,
+    /** Windows: whether media keys and headphone buttons (play/pause, skip) control the player. */
+    val systemMediaControlsEnabled: Boolean = true,
 )
 
 /** How many further sources falling back may try after the auto-selected one fails, by default and at most. */
@@ -251,6 +253,7 @@ object PlayerSettingsRepository {
     private var iosGamma = 0
     private var nvidiaRtxSuperResolutionEnabled = false
     private var nvidiaRtxHdrEnabled = false
+    private var systemMediaControlsEnabled = true
 
     fun ensureLoaded() {
         if (hasLoaded) return
@@ -360,6 +363,7 @@ object PlayerSettingsRepository {
         iosGamma = 0
         nvidiaRtxSuperResolutionEnabled = false
         nvidiaRtxHdrEnabled = false
+        systemMediaControlsEnabled = true
         publish()
     }
 
@@ -562,6 +566,7 @@ object PlayerSettingsRepository {
         iosGamma = PlayerSettingsStorage.loadIosGamma() ?: 0
         nvidiaRtxSuperResolutionEnabled = PlayerSettingsStorage.loadNvidiaRtxSuperResolutionEnabled() ?: false
         nvidiaRtxHdrEnabled = PlayerSettingsStorage.loadNvidiaRtxHdrEnabled() ?: false
+        systemMediaControlsEnabled = PlayerSettingsStorage.loadSystemMediaControlsEnabled() ?: true
         publish()
     }
 
@@ -1291,6 +1296,14 @@ object PlayerSettingsRepository {
         PlayerSettingsStorage.saveNvidiaRtxHdrEnabled(enabled)
     }
 
+    fun setSystemMediaControlsEnabled(enabled: Boolean) {
+        ensureLoaded()
+        if (systemMediaControlsEnabled == enabled) return
+        systemMediaControlsEnabled = enabled
+        publish()
+        PlayerSettingsStorage.saveSystemMediaControlsEnabled(enabled)
+    }
+
     fun setLibassRenderType(renderType: String) {
         ensureLoaded()
         if (libassRenderType == renderType) return
@@ -1582,6 +1595,7 @@ object PlayerSettingsRepository {
             iosGamma = iosGamma,
             nvidiaRtxSuperResolutionEnabled = nvidiaRtxSuperResolutionEnabled,
             nvidiaRtxHdrEnabled = nvidiaRtxHdrEnabled,
+            systemMediaControlsEnabled = systemMediaControlsEnabled,
         )
     }
 

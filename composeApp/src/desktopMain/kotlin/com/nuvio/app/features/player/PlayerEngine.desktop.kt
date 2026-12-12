@@ -206,6 +206,7 @@ private fun NativePlayerSurface(
     val decoderPriority = playerSettings.decoderPriority
     val nvidiaRtxSuperResolutionEnabled = playerSettings.nvidiaRtxSuperResolutionEnabled
     val nvidiaRtxHdrEnabled = playerSettings.nvidiaRtxHdrEnabled
+    val latestSystemMediaControlsEnabled = rememberUpdatedState(playerSettings.systemMediaControlsEnabled)
 
     SideEffect {
         onControllerReady(readyController)
@@ -387,7 +388,9 @@ private fun NativePlayerSurface(
         while (true) {
             if (!controller.isReleasing) {
                 val (snapshot, paused) = withContext(Dispatchers.IO) {
-                    controller.snapshot() to controller.isPausedForMediaControls()
+                    val paused = controller.isPausedForMediaControls()
+                    controller.updateMediaSession(latestSystemMediaControlsEnabled.value, playing = !paused)
+                    controller.snapshot() to paused
                 }
                 onSnapshot(snapshot)
                 mprisPlayer?.setPlaying(!paused)

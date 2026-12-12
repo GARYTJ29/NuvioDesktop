@@ -226,6 +226,9 @@ internal expect object PlayerSettingsStorage {
     fun saveNvidiaRtxSuperResolutionEnabled(enabled: Boolean)
     fun loadNvidiaRtxHdrEnabled(): Boolean?
     fun saveNvidiaRtxHdrEnabled(enabled: Boolean)
+    /** Per device, not synced: only the Windows player has a system media session. */
+    fun loadSystemMediaControlsEnabled(): Boolean?
+    fun saveSystemMediaControlsEnabled(enabled: Boolean)
     fun exportToSyncPayload(): JsonObject
     fun replaceFromSyncPayload(payload: JsonObject)
 }

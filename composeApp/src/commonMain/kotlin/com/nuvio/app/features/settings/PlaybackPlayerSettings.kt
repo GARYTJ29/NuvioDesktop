@@ -24,6 +24,7 @@ import com.nuvio.app.features.player.streamAutoPlayFallbackActive
 import com.nuvio.app.features.player.PlayerSettingsRepository
 import com.nuvio.app.isDesktop
 import com.nuvio.app.isIos
+import com.nuvio.app.isWindows
 import nuvio.composeapp.generated.resources.*
 import org.jetbrains.compose.resources.stringResource
 import com.nuvio.app.features.player.PlayerSettingsUiState
@@ -84,6 +85,16 @@ internal fun PlaybackPlayerSettings(
                         checked = settings.externalPlayerSendSkipSegments,
                         isTablet = isTablet,
                         onCheckedChange = PlayerSettingsRepository::setExternalPlayerSendSkipSegments,
+                    )
+                }
+                if (isWindows && !settings.externalPlayerEnabled) {
+                    SettingsGroupDivider(isTablet = isTablet)
+                    SettingsSwitchRow(
+                        title = stringResource(Res.string.settings_playback_system_media_controls),
+                        description = stringResource(Res.string.settings_playback_system_media_controls_desc),
+                        checked = settings.systemMediaControlsEnabled,
+                        isTablet = isTablet,
+                        onCheckedChange = PlayerSettingsRepository::setSystemMediaControlsEnabled,
                     )
                 }
             }

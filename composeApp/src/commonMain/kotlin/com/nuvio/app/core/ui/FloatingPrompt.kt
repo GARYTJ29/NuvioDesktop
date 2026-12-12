@@ -23,9 +23,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -49,10 +51,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import com.nuvio.app.controller.controllerStop
 import com.nuvio.app.isDesktop
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import nuvio.composeapp.generated.resources.Res
+import nuvio.composeapp.generated.resources.action_close
 import nuvio.composeapp.generated.resources.floating_prompt_continue_where_left_off
 import org.jetbrains.compose.resources.stringResource
 import kotlin.math.roundToInt
@@ -84,6 +88,21 @@ fun NuvioFloatingPrompt(
         {
             hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
             onAction()
+        }
+    }
+
+    val closeLabel = stringResource(Res.string.action_close)
+    val dismissAnimated: () -> Unit = {
+        coroutineScope.launch {
+            val dismissDistance = maxOf(
+                promptHeightPx.toFloat() + with(density) { tokens.spacing.sectionGap.toPx() },
+                with(density) { (NuvioTokens.Space.s80 + NuvioTokens.Space.s80).toPx() },
+            )
+            dragOffsetY.animateTo(
+                targetValue = dismissDistance,
+                animationSpec = tween(durationMillis = tokens.motion.normalMillis),
+            )
+            onDismiss()
         }
     }
 
@@ -239,7 +258,15 @@ fun NuvioFloatingPrompt(
                         ) {
                             FilledIconButton(
                                 onClick = actionWithHaptic,
-                                modifier = Modifier.size(NuvioTokens.Space.s40 + NuvioTokens.Space.s2),
+                                modifier = Modifier
+                                    .size(NuvioTokens.Space.s40 + NuvioTokens.Space.s2)
+                                    .controllerStop(
+                                        id = "floating_prompt_action",
+                                        groupKey = "floating_prompt",
+                                        shape = tokens.shapes.avatar,
+                                        selectLabel = actionLabel,
+                                        onSelect = actionWithHaptic,
+                                    ),
                                 shape = tokens.shapes.avatar,
                             ) {
                                 Icon(
@@ -248,6 +275,26 @@ fun NuvioFloatingPrompt(
                                     modifier = Modifier.size(tokens.icons.md),
                                 )
                             }
+                        }
+
+                        IconButton(
+                            onClick = dismissAnimated,
+                            modifier = Modifier
+                                .size(NuvioTokens.Space.s32)
+                                .controllerStop(
+                                    id = "floating_prompt_close",
+                                    groupKey = "floating_prompt",
+                                    shape = tokens.shapes.avatar,
+                                    selectLabel = closeLabel,
+                                    onSelect = dismissAnimated,
+                                ),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = closeLabel,
+                                tint = tokens.colors.textMuted,
+                                modifier = Modifier.size(tokens.icons.sm),
+                            )
                         }
                     }
 

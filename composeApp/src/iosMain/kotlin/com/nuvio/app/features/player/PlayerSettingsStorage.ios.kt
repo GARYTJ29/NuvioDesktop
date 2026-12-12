@@ -1358,6 +1358,10 @@ actual object PlayerSettingsStorage {
         NSUserDefaults.standardUserDefaults.setBool(enabled, forKey = ProfileScopedKey.of(nvidiaRtxHdrEnabledKey))
     }
 
+    // Windows-only setting: nothing to store here.
+    actual fun loadSystemMediaControlsEnabled(): Boolean? = null
+    actual fun saveSystemMediaControlsEnabled(enabled: Boolean) = Unit
+
     actual fun exportToSyncPayload(): JsonObject = buildJsonObject {
         loadShowLoadingOverlay()?.let { put(showLoadingOverlayKey, encodeSyncBoolean(it)) }
         loadShowPlayerLoadingStatus()?.let { put(showPlayerLoadingStatusKey, encodeSyncBoolean(it)) }

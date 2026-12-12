@@ -74,8 +74,18 @@ internal object NativePlayerBridge {
     /** Windows only: runs [script] in the controls page (gamepad presses). */
     external fun executeScript(handle: Long, script: String)
 
-    /** macOS only: title, episode line, and poster for the system now-playing widget (Control Center). */
+    /**
+     * macOS and Windows: title, episode line, and poster for the system now-playing widget
+     * (Control Center on macOS, the media flyout on Windows).
+     */
     external fun setNowPlayingMetadata(handle: Long, title: String, subtitle: String, artworkUrl: String)
+
+    /**
+     * Windows only: [enabled] opens or closes the system media session, so media keys and headphone
+     * buttons reach the player or are left to other apps. [playing] is shown in the session; Windows
+     * reads it to turn a play/pause key or headset tap into Play or Pause.
+     */
+    external fun updateMediaSession(handle: Long, enabled: Boolean, playing: Boolean)
     external fun requestFocus(handle: Long)
     external fun beginWindowDrag(handle: Long)
     external fun setWindowResizable(windowHwnd: Long, enabled: Boolean)
