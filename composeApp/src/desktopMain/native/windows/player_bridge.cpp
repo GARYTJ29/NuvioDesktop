@@ -295,6 +295,28 @@ bool getMonitorRect(HWND hwnd, bool workArea, RECT &rect) {
     return true;
 }
 
+// Pixel size of the display mode on the monitor holding most of hwnd. The mode
+// is in real pixels whatever the process's DPI awareness, so mixed-scaling
+// setups (a 4K at 150% beside a 1080p at 100%) report true sizes.
+bool monitorModeSize(HWND hwnd, int &width, int &height) {
+    HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    if (!monitor) return false;
+    MONITORINFOEXW info = {};
+    info.cbSize = sizeof(info);
+    if (!GetMonitorInfoW(monitor, &info)) return false;
+    DEVMODEW mode = {};
+    mode.dmSize = sizeof(mode);
+    if (EnumDisplaySettingsW(info.szDevice, ENUM_CURRENT_SETTINGS, &mode) &&
+        mode.dmPelsWidth > 0 && mode.dmPelsHeight > 0) {
+        width = (int)mode.dmPelsWidth;
+        height = (int)mode.dmPelsHeight;
+        return true;
+    }
+    width = info.rcMonitor.right - info.rcMonitor.left;
+    height = info.rcMonitor.bottom - info.rcMonitor.top;
+    return width > 0 && height > 0;
+}
+
 RECT resolveBorderlessFullscreenRect(HWND hwnd, int x, int y, int width, int height) {
     RECT rect = {};
     if (getMonitorRect(hwnd, false, rect)) return rect;
@@ -1150,6 +1172,7 @@ public:
 
     void onTimer() {
         if (shuttingDown.load()) return;
+        if (refreshRtxTargetSize()) applyVideoFilter();
         layoutNativeSubviews();
         syncControls();
     }
@@ -1680,6 +1703,12 @@ private:
     // mpv renders through D3D11 on the NVIDIA GPU with d3d11va frames.
     bool nvidiaPipeline = false;
     std::atomic_bool rtxSourceIsSdr = false;
+    // RTX VSR scales the source up to the monitor the player is on: the source's
+    // display size (0 until mpv reports it) and that monitor's mode size.
+    std::atomic_int rtxSourceWidth{0};
+    std::atomic_int rtxSourceHeight{0};
+    std::atomic_int rtxTargetWidth{0};
+    std::atomic_int rtxTargetHeight{0};
     int decoderPriorityValue = 1;
     std::atomic_bool shuttingDown = false;
     std::atomic_bool hwdecLogged = false;  // one-shot log for hwdec-current
@@ -2235,6 +2264,9 @@ private:
 
             rtxSuperResolution = nvidiaRtxSuperResolutionEnabled;
             rtxHdr = nvidiaRtxHdrEnabled;
+            // The source size is unknown here, so VSR joins the chain at the
+            // first VIDEO_RECONFIG (updateRtxVideoFilter).
+            (void)refreshRtxTargetSize();
             appliedVideoFilter = composedVideoFilter(rtxVideoFilter(false));
             if (!appliedVideoFilter.empty() &&
                 api.setOptionString(mpv, "vf", appliedVideoFilter.c_str()) < 0 &&
@@ -2540,13 +2572,32 @@ private:
         }
     }
 
+    // VSR factor taking the source to the player's monitor, as "scale=N.NN", or
+    // empty when VSR is off, a size is unknown, or the source already fills the
+    // monitor (a 4K file on a 4K screen gains nothing from VSR).
+    std::string rtxScaleOption() const {
+        if (!rtxSuperResolution) return "";
+        const int sw = rtxSourceWidth.load(), sh = rtxSourceHeight.load();
+        const int tw = rtxTargetWidth.load(), th = rtxTargetHeight.load();
+        if (sw <= 0 || sh <= 0 || tw <= 0 || th <= 0) return "";
+        double scale = std::min((double)tw / sw, (double)th / sh);
+        if (scale < 1.01) return "";
+        // VSR is tuned for up to 4x (1080p to 8K); mpv scales the rest.
+        int hundredths = (int)std::lround(std::min(scale, 4.0) * 100.0);
+        // Built by hand: the decimal point must not depend on the C locale.
+        std::string fraction = std::to_string(hundredths % 100);
+        if (fraction.size() < 2) fraction.insert(0, "0");
+        return "scale=" + std::to_string(hundredths / 100) + "." + fraction;
+    }
+
     std::string rtxVideoFilter(bool sourceIsSdr) const {
         const bool hdr = rtxHdr && sourceIsSdr;
-        if (rtxSuperResolution && hdr) {
-            return "d3d11vpp=scale=2:scaling-mode=nvidia:format=x2bgr10:nvidia-true-hdr,format=x2bgr10:transfer=pq:primaries=bt.2020";
+        const std::string scale = rtxScaleOption();
+        if (!scale.empty() && hdr) {
+            return "d3d11vpp=" + scale + ":scaling-mode=nvidia:format=x2bgr10:nvidia-true-hdr,format=x2bgr10:transfer=pq:primaries=bt.2020";
         }
-        if (rtxSuperResolution) {
-            return "d3d11vpp=scale=2:scaling-mode=nvidia";
+        if (!scale.empty()) {
+            return "d3d11vpp=" + scale + ":scaling-mode=nvidia";
         }
         if (hdr) {
             return "d3d11vpp=format=x2bgr10:nvidia-true-hdr,format=x2bgr10:transfer=pq:primaries=bt.2020";
@@ -2604,11 +2655,34 @@ private:
     }
 
     void updateRtxVideoFilter() {
-        if (!rtxHdr) return;
+        if (!rtxHdr && !rtxSuperResolution) return;
         std::string gamma = stringProperty("video-params/gamma", "");
-        if (gamma.empty()) return;
-        rtxSourceIsSdr.store(gamma != "pq" && gamma != "hlg");
+        if (!gamma.empty()) rtxSourceIsSdr.store(gamma != "pq" && gamma != "hlg");
+        // video-params is before the filters, so VSR's own output never feeds back.
+        long long width = int64Property("video-params/dw", 0);
+        long long height = int64Property("video-params/dh", 0);
+        long long rotate = int64Property("video-params/rotate", 0);
+        if (rotate % 180 == 90) std::swap(width, height);
+        if (width > 0 && height > 0) {
+            rtxSourceWidth.store((int)width);
+            rtxSourceHeight.store((int)height);
+        }
+        if (gamma.empty() && width <= 0) return;
         applyVideoFilter();
+    }
+
+    // Re-reads the monitor the player is on. True when its size changed and VSR
+    // needs a new factor: the window moved to another monitor, went fullscreen
+    // on one, or the display mode changed. Runs on the native UI thread.
+    bool refreshRtxTargetSize() {
+        if (!rtxSuperResolution || !containerHwnd) return false;
+        HWND root = GetAncestor(containerHwnd, GA_ROOT);
+        int width = 0, height = 0;
+        if (!monitorModeSize(root ? root : containerHwnd, width, height)) return false;
+        if (rtxTargetWidth.load() == width && rtxTargetHeight.load() == height) return false;
+        rtxTargetWidth.store(width);
+        rtxTargetHeight.store(height);
+        return rtxSourceWidth.load() > 0;
     }
 
     // Moves rendering to D3D11 on the NVIDIA GPU with d3d11va decoding, which
