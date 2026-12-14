@@ -2572,15 +2572,21 @@ private:
         }
     }
 
-    // VSR factor taking the source to the player's monitor, as "scale=N.NN", or
-    // empty when VSR is off, a size is unknown, or the source already fills the
-    // monitor (a 4K file on a 4K screen gains nothing from VSR).
+    // VSR factor as "scale=N.NN", or empty when VSR is off, a size is unknown,
+    // or the source is already that big. VSR supersamples: it aims at twice the
+    // player's monitor and mpv scales the result down to the screen, which
+    // keeps edges and fine detail cleaner than upscaling to the screen exactly.
+    // The aim is capped at a 4K frame's pixel count so a 1440p or 4K monitor
+    // doesn't ask for 5K or 8K, but never drops below the monitor itself.
     std::string rtxScaleOption() const {
         if (!rtxSuperResolution) return "";
         const int sw = rtxSourceWidth.load(), sh = rtxSourceHeight.load();
         const int tw = rtxTargetWidth.load(), th = rtxTargetHeight.load();
         if (sw <= 0 || sh <= 0 || tw <= 0 || th <= 0) return "";
-        double scale = std::min((double)tw / sw, (double)th / sh);
+        constexpr double kMaxPixels = 3840.0 * 2160.0;
+        const double screenFit = std::min((double)tw / sw, (double)th / sh);
+        const double pixelCap = std::sqrt(kMaxPixels / ((double)sw * sh));
+        double scale = std::max(screenFit, std::min(2.0 * screenFit, pixelCap));
         if (scale < 1.01) return "";
         // VSR is tuned for up to 4x (1080p to 8K); mpv scales the rest.
         int hundredths = (int)std::lround(std::min(scale, 4.0) * 100.0);

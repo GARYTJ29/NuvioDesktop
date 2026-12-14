@@ -85,6 +85,10 @@ fun SubmitIntroDialog(
     val scrollState = rememberScrollState()
     var isSubmitting by remember { mutableStateOf(false) }
 
+    // Registers the dialog as modal, so Escape closes it and Backspace in its field edits text
+    // instead of leaving the player.
+    com.nuvio.app.core.ui.PlatformBackHandler(enabled = true, onBack = onDismiss)
+
     DialogSurface(
         onDismissRequest = onDismiss,
         modifier = Modifier.heightIn(max = 560.dp),
