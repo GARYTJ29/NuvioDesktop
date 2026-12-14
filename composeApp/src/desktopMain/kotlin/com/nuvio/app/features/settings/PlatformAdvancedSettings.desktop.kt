@@ -35,8 +35,8 @@ import nuvio.composeapp.generated.resources.settings_power_idle_scope_player
 import nuvio.composeapp.generated.resources.settings_power_idle_scope_playing
 import nuvio.composeapp.generated.resources.settings_power_menu
 import nuvio.composeapp.generated.resources.settings_power_menu_description
-import nuvio.composeapp.generated.resources.settings_controller_enabled
-import nuvio.composeapp.generated.resources.settings_controller_enabled_description
+import nuvio.composeapp.generated.resources.settings_advanced_controller_input
+import nuvio.composeapp.generated.resources.settings_advanced_controller_input_description
 import nuvio.composeapp.generated.resources.settings_controller_virtual_keyboard
 import nuvio.composeapp.generated.resources.settings_controller_virtual_keyboard_description
 import org.jetbrains.compose.resources.stringResource
@@ -147,8 +147,8 @@ private fun ControllerSettingsSection(isTablet: Boolean) {
     ) {
         SettingsGroup(isTablet = isTablet) {
             SettingsSwitchRow(
-                title = stringResource(Res.string.settings_controller_enabled),
-                description = stringResource(Res.string.settings_controller_enabled_description),
+                title = stringResource(Res.string.settings_advanced_controller_input),
+                description = stringResource(Res.string.settings_advanced_controller_input_description),
                 checked = settings.enabled,
                 isTablet = isTablet,
                 onCheckedChange = DesktopControllerSettings::setEnabled,

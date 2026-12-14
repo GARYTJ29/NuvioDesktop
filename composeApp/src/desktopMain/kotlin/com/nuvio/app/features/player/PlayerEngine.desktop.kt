@@ -44,7 +44,6 @@ import com.nuvio.app.features.player.desktop.desktopFullscreenChanges
 import com.nuvio.app.features.audiosync.createDesktopAudioSyncFallback
 import com.nuvio.app.features.autosync.AutoSyncMpvCoordinator
 import com.nuvio.app.features.autosync.DesktopAutoSyncMpvPlatform
-import com.nuvio.app.features.streams.YouTubeHlsMaster
 import com.nuvio.app.features.streams.YouTubeStreamResolver
 import kotlinx.coroutines.launch
 import nuvio.composeapp.generated.resources.Res
@@ -68,6 +67,7 @@ actual fun PlatformPlayerSurface(
     modifier: Modifier,
     playWhenReady: Boolean,
     initialPositionMs: Long?,
+    initialProgressFraction: Float?,
     initialPositionRequestKey: String?,
     resizeMode: PlayerResizeMode,
     playbackEngine: com.nuvio.app.features.player.AndroidPlaybackEngine?,
@@ -87,16 +87,9 @@ actual fun PlatformPlayerSurface(
         DesktopHostOs.current == DesktopHostOs.WINDOWS ||
         DesktopHostOs.current == DesktopHostOs.LINUX
     ) {
-        // mpv opens one URL, so a separate audio track (YouTube trailers give video and audio
-        // apart) joins the video in an EDL. Without it the video would play silent.
-        val playbackUrl = remember(sourceUrl, sourceAudioUrl) {
-            sourceAudioUrl
-                ?.takeIf { it.isNotBlank() && it != sourceUrl }
-                ?.let { audioUrl -> YouTubeHlsMaster.mpvEdlUrl(YouTubeHlsMaster.Selection(sourceUrl, audioUrl)) }
-                ?: sourceUrl
-        }
         NativePlayerSurface(
-            requestedSourceUrl = playbackUrl,
+            requestedSourceUrl = sourceUrl,
+            requestedSourceAudioUrl = sourceAudioUrl,
             sourceAvailable = sourceAvailable,
             sourceHeaders = sourceHeaders,
             clearKeys = clearKeys,
@@ -105,6 +98,7 @@ actual fun PlatformPlayerSurface(
             playWhenReady = playWhenReady,
             resizeMode = resizeMode,
             initialPositionMs = initialPositionMs ?: 0L,
+            initialProgressFraction = initialProgressFraction.resumeStartFraction(initialPositionMs ?: 0L),
             initialPositionRequestKey = initialPositionRequestKey,
             playerControlsState = playerControlsState,
             onPlayerControlsAction = onPlayerControlsAction,
@@ -131,6 +125,7 @@ actual fun PlatformPlayerSurface(
 @Composable
 private fun NativePlayerSurface(
     requestedSourceUrl: String,
+    requestedSourceAudioUrl: String?,
     sourceAvailable: Boolean,
     sourceHeaders: Map<String, String>,
     clearKeys: String?,
@@ -139,6 +134,7 @@ private fun NativePlayerSurface(
     playWhenReady: Boolean,
     resizeMode: PlayerResizeMode,
     initialPositionMs: Long,
+    initialProgressFraction: Float?,
     initialPositionRequestKey: String?,
     playerControlsState: PlayerControlsState,
     onPlayerControlsAction: (PlayerControlsAction) -> Boolean,
@@ -157,6 +153,8 @@ private fun NativePlayerSurface(
     // mpv plays a stream URL extracted on the device instead.
     var youTubeFallbackUrl by remember(requestedSourceUrl) { mutableStateOf<String?>(null) }
     val sourceUrl = youTubeFallbackUrl ?: requestedSourceUrl
+    // The fallback URL carries its own audio; a separate track only belongs to the requested source.
+    val sourceAudioUrl = if (youTubeFallbackUrl != null) null else requestedSourceAudioUrl
     val youTubeFallbackScope = rememberCoroutineScope()
     val hostFirstPaintComplete = remember { mutableStateOf(false) }
     val hostFirstFullSizePaintComplete = remember { mutableStateOf(false) }
@@ -259,7 +257,7 @@ private fun NativePlayerSurface(
         (GamepadRouter.playerHandler as? PlayerGamepadHandler)?.setActive(gamepadConnected)
     }
 
-    DisposableEffect(controller, sourceAvailable, requestedSourceUrl, playbackHeaders, clearKeys) {
+    DisposableEffect(controller, sourceAvailable, requestedSourceUrl, requestedSourceAudioUrl, playbackHeaders, clearKeys) {
         onDispose { controller.dispose() }
     }
 
@@ -295,6 +293,7 @@ private fun NativePlayerSurface(
         controller,
         sourceAvailable,
         sourceUrl,
+        sourceAudioUrl,
         playbackHeaders,
         clearKeys,
         decoderPriority,
@@ -302,6 +301,7 @@ private fun NativePlayerSurface(
         nvidiaRtxHdrEnabled,
         hostFirstFullSizePaintComplete.value,
         initialPositionMs,
+        initialProgressFraction,
         initialPositionRequestKey,
     ) {
         if (!sourceAvailable || !hostFirstFullSizePaintComplete.value) {
@@ -310,17 +310,19 @@ private fun NativePlayerSurface(
         delay(16L)
         controller.attach(
             sourceUrl = sourceUrl,
+            sourceAudioUrl = sourceAudioUrl,
             sourceHeaders = playbackHeaders,
             lavfOptions = clearKeys?.let(::clearKeyLavfOptions).orEmpty(),
             playWhenReady = playWhenReady,
             initialPositionMs = initialPositionMs,
+            initialProgressFraction = initialProgressFraction,
             decoderPriority = decoderPriority,
             nvidiaRtxSuperResolutionEnabled = nvidiaRtxSuperResolutionEnabled,
             nvidiaRtxHdrEnabled = nvidiaRtxHdrEnabled,
             onError = { message -> latestOnError.value(message) },
         )
         initialPositionRequestKey?.let { key ->
-            latestOnInitialPositionHandled.value(key, initialPositionMs > 0L)
+            latestOnInitialPositionHandled.value(key, initialPositionMs > 0L || initialProgressFraction != null)
         }
         onControllerReady(readyController)
     }

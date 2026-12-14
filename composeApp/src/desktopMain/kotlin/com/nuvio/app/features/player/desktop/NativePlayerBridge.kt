@@ -61,6 +61,7 @@ internal object NativePlayerBridge {
         lavfOptions: String,
         playWhenReady: Boolean,
         initialPositionMs: Long,
+        initialProgressFraction: Float,
         controlsPageUrl: String,
         decoderPriority: Int,
         nvidiaRtxSuperResolutionEnabled: Boolean,
@@ -134,6 +135,7 @@ internal object NativePlayerBridge {
         width: Int,
         height: Int,
     )
+    external fun macosVideoApplications(): Array<String>
     external fun setMacosWindowFullscreen(windowViewPtr: Long, fullscreen: Boolean)
 
     external fun setSubtitleVisible(handle: Long, visible: Boolean)
@@ -168,10 +170,7 @@ internal object NativePlayerBridge {
     /** Windows only: true when the frame generation files ship with the app and an NVIDIA GPU is present. */
     external fun frameGenerationAvailable(): Boolean
 
-    val controlsPageUrl: String by lazy {
-        ensureLoaded()
-        controlsPageAssets.url
-    }
+    val controlsPageUrl: String get() = controlsPageAssets.url
     private val controlsPageAssets: ControlsPageAssets by lazy { exportControlsPageAssets() }
 
     fun preloadAsync() {
