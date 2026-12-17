@@ -137,6 +137,11 @@ import com.nuvio.app.features.library.toMetaPreview
 import com.nuvio.app.features.membership.MemberAccessRepository
 import com.nuvio.app.features.notifications.EpisodeReleaseNotificationsRepository
 import com.nuvio.app.features.p2p.P2pSettingsRepository
+import com.nuvio.app.features.playlist.PlaylistPicker
+import com.nuvio.app.features.playlist.PlaylistRepository
+import com.nuvio.app.features.playlist.PlaylistTarget
+import com.nuvio.app.features.playlist.playlistAction
+import com.nuvio.app.features.playlist.toPlaylistEntry
 import com.nuvio.app.features.tvevening.TvEveningEpisode
 import com.nuvio.app.features.tvevening.TvEveningPlan
 import com.nuvio.app.features.tvevening.TvEveningRepository
@@ -1373,6 +1378,12 @@ internal fun MainAppContent(
             }
         }
 
+        val onPlayPlaylist: (Int, String) -> Unit = { playlistId, startKey ->
+            TvEveningRepository.start(PlaylistRepository.playbackPlan(playlistId, startKey))
+                ?.let(::playTvEveningEpisode)
+        }
+        var playlistTarget by remember { mutableStateOf<PlaylistTarget?>(null) }
+
         val onContinueWatchingClick: (ContinueWatchingItem) -> Unit = { item ->
             if (
                 !item.isCloudLibraryContinueWatchingItem() &&
@@ -1671,6 +1682,7 @@ internal fun MainAppContent(
                                 onContinueWatchingClick = onContinueWatchingClick,
                                 onContinueWatchingLongPress = onContinueWatchingLongPress,
                                 onStartTvEvening = onStartTvEvening,
+                                onPlayPlaylist = onPlayPlaylist,
                                 onSwitchProfile = onSwitchProfile,
                                 onSettingsPageClick = if (useNativeNavigation && !isTabletLayout) {
                                     { pageName, title ->
@@ -2152,6 +2164,14 @@ internal fun MainAppContent(
                                     }
                                 },
                             ),
+                            playlistAction(
+                                target = if (preview.type.equals("movie", ignoreCase = true)) {
+                                    PlaylistTarget.Title(preview.toPlaylistEntry())
+                                } else {
+                                    PlaylistTarget.NextEpisode(preview)
+                                },
+                                onAdd = { playlistTarget = it },
+                            ),
                         ),
                         hazeState = posterOverlayHazeState,
                         onDismissed = {
@@ -2217,6 +2237,9 @@ internal fun MainAppContent(
                                         ),
                                     )
                                 }
+                                item.toPlaylistEntry()?.let { entry ->
+                                    add(playlistAction(PlaylistTarget.Title(entry), onAdd = { playlistTarget = it }))
+                                }
                                 add(
                                     PosterZoomOverlayAction(
                                         icon = Icons.Default.DeleteOutline,
@@ -2255,10 +2278,14 @@ internal fun MainAppContent(
                 onMarkWatched = selectedContinueWatchingForActions
                     ?.takeIf { it.canMarkWatched() }
                     ?.let { item -> { onContinueWatchingMarkWatched(item) } },
+                onAddToPlaylist = selectedContinueWatchingForActions?.toPlaylistEntry()
+                    ?.let { entry -> { playlistTarget = PlaylistTarget.Title(entry) } },
                 onRemove = {
                     selectedContinueWatchingForActions?.let(onContinueWatchingRemove)
                 },
             )
+
+            PlaylistPicker(target = playlistTarget, onDismiss = { playlistTarget = null })
 
             TrackingListPickerDialog(
                 visible = showLibraryListPicker,

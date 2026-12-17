@@ -53,6 +53,7 @@ import com.nuvio.app.core.ui.NuvioAsyncImage
 import com.nuvio.app.core.ui.NuvioCardDepthSurface
 import com.nuvio.app.core.ui.NuvioDesktopImageScaling
 import com.nuvio.app.core.ui.NuvioShelfSection
+import com.nuvio.app.core.ui.PosterZoomAnchorHolder
 import com.nuvio.app.core.ui.desktopPosterHoverScale
 import com.nuvio.app.core.ui.nuvioCardDepth
 import com.nuvio.app.core.ui.nuvioFocusBorder
@@ -60,6 +61,11 @@ import com.nuvio.app.core.ui.posterCardClickable
 import com.nuvio.app.core.ui.rememberPosterCardStyleUiState
 import com.nuvio.app.features.calendar.CalendarNewRelease
 import com.nuvio.app.features.home.components.ContinueWatchingLayout
+import com.nuvio.app.features.playlist.Playlist
+import com.nuvio.app.features.playlist.PlaylistDialog
+import com.nuvio.app.features.playlist.PlaylistGlance
+import com.nuvio.app.features.playlist.displayName
+import com.nuvio.app.features.playlist.rememberWatchedPlaylistKeys
 import com.nuvio.app.features.watchprogress.ContinueWatchingItem
 import com.nuvio.app.features.watchprogress.ContinueWatchingPreferencesRepository
 import com.nuvio.app.features.watchprogress.TvEveningOrder
@@ -77,33 +83,41 @@ private val EVENING_HOURS = listOf(1, 2, 3, 4)
 
 private sealed interface TvEveningEntry {
     data object Evening : TvEveningEntry
+    data class UserPlaylist(val playlist: Playlist) : TvEveningEntry
     data class Release(val release: CalendarNewRelease) : TvEveningEntry
 }
 
-/** The row under Continue Watching: TV Evening first, then shows with new unwatched episodes. */
+/** The row under Continue Watching: TV Evening and the user's playlists first, then shows with new unwatched episodes. */
 @Composable
 internal fun TvEveningSection(
     candidates: List<ContinueWatchingItem>,
+    playlists: List<Playlist>,
     releases: List<CalendarNewRelease>,
     sectionPadding: Dp,
     layout: ContinueWatchingLayout,
     releaseRank: (ContinueWatchingItem) -> Int?,
     onStartEvening: (TvEveningPlan) -> Unit,
+    onPlayPlaylist: (playlistId: Int, startKey: String) -> Unit,
     onReleaseClick: (CalendarNewRelease) -> Unit,
     onReleaseLongClick: (CalendarNewRelease) -> Unit,
     modifier: Modifier = Modifier,
     listState: LazyListState = rememberLazyListState(),
 ) {
-    val entries = remember(candidates.isEmpty(), releases) {
+    val entries = remember(candidates.isEmpty(), playlists, releases) {
         buildList {
             if (candidates.isNotEmpty()) add(TvEveningEntry.Evening)
+            playlists.forEach { add(TvEveningEntry.UserPlaylist(it)) }
             releases.forEach { add(TvEveningEntry.Release(it)) }
         }
     }
     var choosingDuration by remember { mutableStateOf(false) }
+    var startingPlaylistId by remember { mutableStateOf<Int?>(null) }
+    var editingPlaylistId by remember { mutableStateOf<Int?>(null) }
 
     NuvioShelfSection(
-        title = stringResource(Res.string.tv_evening_section_title),
+        title = stringResource(
+            if (candidates.isEmpty() && releases.isEmpty()) Res.string.playlist_section_title else Res.string.tv_evening_section_title,
+        ),
         entries = entries,
         modifier = modifier,
         headerHorizontalPadding = sectionPadding,
@@ -112,6 +126,7 @@ internal fun TvEveningSection(
         key = { entry ->
             when (entry) {
                 TvEveningEntry.Evening -> "tv_evening"
+                is TvEveningEntry.UserPlaylist -> "playlist_${entry.playlist.id}"
                 is TvEveningEntry.Release -> "release_${entry.release.contentId}"
             }
         },
@@ -120,9 +135,30 @@ internal fun TvEveningSection(
     ) { entry ->
         when (entry) {
             TvEveningEntry.Evening -> TvEveningCard(
+                id = "tv_evening",
+                title = stringResource(Res.string.tv_evening_title),
+                hint = stringResource(Res.string.tv_evening_card_hint),
                 artworkUrl = candidates.firstOrNull()?.let { it.poster ?: it.background ?: it.imageUrl },
                 layout = layout,
                 onClick = { choosingDuration = true },
+            )
+            is TvEveningEntry.UserPlaylist -> TvEveningCard(
+                id = "playlist_${entry.playlist.id}",
+                title = entry.playlist.displayName(),
+                hint = stringResource(Res.string.playlist_card_hint, entry.playlist.entries.size),
+                artworkUrl = entry.playlist.entries.firstOrNull()?.let { it.poster ?: it.background ?: it.thumbnail },
+                layout = layout,
+                onClick = {
+                    if (entry.playlist.entries.isEmpty()) {
+                        editingPlaylistId = entry.playlist.id
+                    } else {
+                        startingPlaylistId = entry.playlist.id
+                    }
+                },
+                onLongClick = {
+                    PosterZoomAnchorHolder.discard()
+                    editingPlaylistId = entry.playlist.id
+                },
             )
             is TvEveningEntry.Release -> NewReleaseCard(
                 release = entry.release,
@@ -144,17 +180,49 @@ internal fun TvEveningSection(
             onDismiss = { choosingDuration = false },
         )
     }
+
+    playlists.firstOrNull { it.id == startingPlaylistId }?.let { playlist ->
+        PlaylistGlance(
+            name = playlist.displayName(),
+            entries = playlist.entries,
+            watchedKeys = rememberWatchedPlaylistKeys(playlist.entries),
+            onPlay = { startKey ->
+                startingPlaylistId = null
+                onPlayPlaylist(playlist.id, startKey)
+            },
+            onDismiss = { startingPlaylistId = null },
+        )
+    }
+
+    playlists.firstOrNull { it.id == editingPlaylistId }?.let { playlist ->
+        PlaylistDialog(
+            playlist = playlist,
+            onPlay = { startKey ->
+                editingPlaylistId = null
+                onPlayPlaylist(playlist.id, startKey)
+            },
+            onDismiss = { editingPlaylistId = null },
+        )
+    }
 }
 
 @Composable
-private fun TvEveningCard(artworkUrl: String?, layout: ContinueWatchingLayout, onClick: () -> Unit) {
+private fun TvEveningCard(
+    id: String,
+    title: String,
+    hint: String,
+    artworkUrl: String?,
+    layout: ContinueWatchingLayout,
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
+) {
     PosterTile(
-        id = "tv_evening",
-        title = stringResource(Res.string.tv_evening_title),
+        id = id,
+        title = title,
         imageUrl = artworkUrl,
         layout = layout,
         onClick = onClick,
-        onLongClick = null,
+        onLongClick = onLongClick,
     ) {
         Box(
             Modifier
@@ -167,7 +235,7 @@ private fun TvEveningCard(artworkUrl: String?, layout: ContinueWatchingLayout, o
         )
         PlayCircle(Modifier.align(Alignment.Center))
         Text(
-            text = stringResource(Res.string.tv_evening_card_hint),
+            text = hint,
             modifier = Modifier.align(Alignment.BottomCenter).padding(12.dp),
             style = MaterialTheme.typography.labelMedium,
             color = Color.White.copy(alpha = 0.85f),

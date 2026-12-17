@@ -29,13 +29,19 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
+
+private const val ProgressShadeAlpha = 0.25f
 
 enum class DialogButtonStyle {
     Primary,
@@ -127,6 +133,7 @@ fun DialogButtons(
     }
 }
 
+/** [progress], from 0 to 1, sweeps a shade across the button, for one that presses itself when it fills up. */
 @Composable
 fun DialogButton(
     text: String,
@@ -135,6 +142,7 @@ fun DialogButton(
     style: DialogButtonStyle = DialogButtonStyle.Secondary,
     enabled: Boolean = true,
     loading: Boolean = false,
+    progress: (() -> Float)? = null,
 ) {
     val tokens = MaterialTheme.nuvio
     val containerColor = when (style) {
@@ -145,14 +153,32 @@ fun DialogButton(
     val contentColor = if (style == DialogButtonStyle.Secondary) tokens.colors.textPrimary else tokens.colors.onAccent
     Button(
         onClick = onClick,
-        modifier = modifier.heightIn(min = NuvioTokens.Space.s48),
+        modifier = modifier
+            .then(
+                if (progress == null) {
+                    Modifier
+                } else {
+                    Modifier
+                        .clip(tokens.shapes.button)
+                        .drawBehind {
+                            drawRect(containerColor)
+                            val filled = size.width * progress().coerceIn(0f, 1f)
+                            drawRect(
+                                color = contentColor.copy(alpha = ProgressShadeAlpha),
+                                topLeft = Offset(if (layoutDirection == LayoutDirection.Rtl) size.width - filled else 0f, 0f),
+                                size = size.copy(width = filled),
+                            )
+                        }
+                },
+            )
+            .heightIn(min = NuvioTokens.Space.s48),
         enabled = enabled && !loading,
         elevation = ButtonDefaults.buttonElevation(
             hoveredElevation = 0.dp,
         ),
         shape = tokens.shapes.button,
         colors = ButtonDefaults.buttonColors(
-            containerColor = containerColor,
+            containerColor = if (progress == null) containerColor else Color.Transparent,
             contentColor = contentColor,
             disabledContainerColor = containerColor.copy(alpha = containerColor.alpha * tokens.opacity.disabled),
             disabledContentColor = contentColor.copy(alpha = tokens.opacity.disabled),

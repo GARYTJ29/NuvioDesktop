@@ -98,6 +98,11 @@ object PosterZoomAnchorHolder {
         pending = anchor
     }
 
+    /** For a card whose long press opens something other than the zoom menu. */
+    fun discard() {
+        pending = null
+    }
+
     fun consume(): PosterZoomAnchor? = pending.also { anchor ->
         pending = null
         if (anchor != null) {

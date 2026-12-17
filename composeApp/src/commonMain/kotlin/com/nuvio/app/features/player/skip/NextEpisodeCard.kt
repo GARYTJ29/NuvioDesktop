@@ -60,6 +60,7 @@ import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.compose_player_episode_title_format
 import nuvio.composeapp.generated.resources.detail_btn_play
 import nuvio.composeapp.generated.resources.player_next_episode
+import nuvio.composeapp.generated.resources.playlist_up_next
 import nuvio.composeapp.generated.resources.player_next_episode_finding_source
 import nuvio.composeapp.generated.resources.player_next_episode_playing_via_countdown
 import nuvio.composeapp.generated.resources.player_next_episode_thumbnail
@@ -68,6 +69,18 @@ import nuvio.composeapp.generated.resources.player_still_watching_countdown
 import nuvio.composeapp.generated.resources.player_still_watching_exit
 import nuvio.composeapp.generated.resources.player_still_watching_title
 import org.jetbrains.compose.resources.stringResource
+
+@Composable
+internal fun NextEpisodeInfo.headerLabel(): String =
+    stringResource(if (season == null) Res.string.playlist_up_next else Res.string.player_next_episode)
+
+@Composable
+internal fun NextEpisodeInfo.displayTitle(): String =
+    if (season == null || episode == null) {
+        title
+    } else {
+        stringResource(Res.string.compose_player_episode_title_format, season, episode, title)
+    }
 
 @Composable
 fun NextEpisodeCard(
@@ -190,7 +203,7 @@ fun NextEpisodeCard(
                     text = if (stillWatchingCountdownSec != null) {
                         stringResource(Res.string.player_still_watching_title)
                     } else {
-                        stringResource(Res.string.player_next_episode)
+                        nextEpisode.headerLabel()
                     },
                     color = Color.White.copy(alpha = 0.8f),
                     fontSize = 10.sp,
@@ -198,12 +211,7 @@ fun NextEpisodeCard(
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = stringResource(
-                        Res.string.compose_player_episode_title_format,
-                        nextEpisode.season,
-                        nextEpisode.episode,
-                        nextEpisode.title,
-                    ),
+                    text = nextEpisode.displayTitle(),
                     color = Color.White,
                     fontSize = 12.sp,
                     maxLines = 1,

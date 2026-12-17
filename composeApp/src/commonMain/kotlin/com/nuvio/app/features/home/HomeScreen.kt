@@ -73,6 +73,7 @@ import com.nuvio.app.features.home.components.HomeSkeletonRow
 import com.nuvio.app.features.home.components.ContinueWatchingLayout
 import com.nuvio.app.features.tracking.TrackingSettingsRepository
 import com.nuvio.app.features.tracking.WatchProgressSource
+import com.nuvio.app.features.playlist.PlaylistRepository
 import com.nuvio.app.features.tvevening.TvEveningPlan
 import com.nuvio.app.features.tvevening.TvEveningSection
 import com.nuvio.app.features.tvevening.tvEveningCandidates
@@ -153,6 +154,7 @@ fun HomeScreen(
     onContinueWatchingClick: ((ContinueWatchingItem) -> Unit)? = null,
     onContinueWatchingLongPress: ((ContinueWatchingItem) -> Unit)? = null,
     onStartTvEvening: (TvEveningPlan) -> Unit = {},
+    onPlayPlaylist: (playlistId: Int, startKey: String) -> Unit = { _, _ -> },
     continueWatchingDisintegrationRequest: DisintegrationRequest<String>? = null,
     onFolderClick: ((collectionId: String, folderId: String) -> Unit)? = null,
     onInitialContentRendered: (() -> Unit)? = null,
@@ -622,7 +624,14 @@ fun HomeScreen(
         }
         tvEveningCandidates(allContinueWatchingItems, lastWatchedAt, WatchProgressClock.nowEpochMs())
     }
-    val hasTvEveningRow = tvEveningCandidates.isNotEmpty() || newReleases.isNotEmpty()
+    val playlists by remember(activeProfileId) {
+        PlaylistRepository.ensureLoaded()
+        PlaylistRepository.playlists
+    }.collectAsStateWithLifecycle()
+    // Playlists are the user's own, so they stay when Continue Watching is turned off.
+    val rowCandidates = if (continueWatchingPreferences.isVisible) tvEveningCandidates else emptyList()
+    val rowReleases = if (continueWatchingPreferences.isVisible) newReleases else emptyList()
+    val hasTvEveningRow = rowCandidates.isNotEmpty() || rowReleases.isNotEmpty() || playlists.isNotEmpty()
     val shuffleCandidates = remember(completedSeriesCandidates, continueWatchingPreferences.dismissedNextUpKeys) {
         completedSeriesCandidates.filter { candidate ->
             nextUpDismissKey(candidate.content.id, candidate.seasonNumber, candidate.episodeNumber) !in
@@ -1137,8 +1146,9 @@ fun HomeScreen(
             if (hasTvEveningRow) {
                 item(key = HOME_TV_EVENING_SECTION_KEY, contentType = "tv_evening") {
                     TvEveningSection(
-                        candidates = tvEveningCandidates,
-                        releases = newReleases,
+                        candidates = rowCandidates,
+                        playlists = playlists,
+                        releases = rowReleases,
                         sectionPadding = homeSectionPadding,
                         layout = continueWatchingLayout,
                         listState = tvEveningListState,
@@ -1148,6 +1158,7 @@ fun HomeScreen(
                             newReleases.indexOfFirst { it.contentId in ids }.takeIf { it >= 0 }
                         },
                         onStartEvening = onStartTvEvening,
+                        onPlayPlaylist = onPlayPlaylist,
                         onReleaseClick = { release ->
                             // Plays from where the user is in the show; a show not started opens its details.
                             val ids = WatchProgressRepository.showIdSiblings().validSiblingIds(release.contentId)
@@ -1301,7 +1312,7 @@ fun HomeScreen(
                 }
 
                 homeUiState.sections.isEmpty() && homeUiState.heroItems.isEmpty() &&
-                    (!continueWatchingPreferences.isVisible || (!hasContinueWatchingRows && !hasTvEveningRow)) &&
+                    (!continueWatchingPreferences.isVisible || !hasContinueWatchingRows) && !hasTvEveningRow &&
                     !hasRenderableCollectionRows -> {
                     item(key = "home_empty", contentType = "empty") {
                         val loadFailed = !homeUiState.errorMessage.isNullOrBlank()
@@ -1435,7 +1446,10 @@ private fun LazyListScope.homeContinueWatchingSections(
     disintegrationRequest: DisintegrationRequest<String>?,
     belowContinueWatching: LazyListScope.() -> Unit,
 ) {
-    if (!preferences.isVisible) return
+    if (!preferences.isVisible) {
+        belowContinueWatching()
+        return
+    }
 
     if (continueWatchingItems.isNotEmpty()) {
         item(key = HOME_CONTINUE_WATCHING_SECTION_KEY, contentType = "continue_watching") {
