@@ -861,7 +861,12 @@ private fun PlayerScreenRuntime.BindPlayerMetadataAndSkipEffects() {
         activeEpisodeNumber,
         watchProgressUiState.entries,
         watchedUiState.watchedKeys,
+        args.tvEvening,
     ) {
+        args.tvEvening?.let { evening ->
+            nextEpisodeInfo = evening.next
+            return@LaunchedEffect
+        }
         if (!isSeries || playerMetaVideos.isEmpty()) {
             nextEpisodeInfo = null
             return@LaunchedEffect
@@ -920,6 +925,15 @@ private fun PlayerScreenRuntime.BindPlayerMetadataAndSkipEffects() {
         } else null
     }
 
+    // An evening moves on when the episode is over, not at the card, so no show loses its ending.
+    LaunchedEffect(playbackSnapshot.isEnded, playbackSnapshotKey, activePlaybackKey, isPartyControlLocked) {
+        if (args.tvEvening?.next != null && playbackSnapshot.isEnded &&
+            !isPartyControlLocked && isAtNextEpisodeThreshold()
+        ) {
+            playNextEpisode(automatic = true)
+        }
+    }
+
     LaunchedEffect(playbackSnapshot.isEnded) {
         if (playbackSnapshot.isEnded && nextEpisodeCardDismissed &&
             playerSettingsUiState.streamAutoPlayNextEpisodeEnabled &&
@@ -956,7 +970,7 @@ private fun PlayerScreenRuntime.BindPlayerMetadataAndSkipEffects() {
             val nextEpisodeHasAired = nextEpisodeInfo?.hasAired == true
             when {
                 // Only the party host advances episodes, so guests get neither autoplay nor the prompt.
-                isPartyControlLocked -> Unit
+                isPartyControlLocked || args.tvEvening != null -> Unit
                 shouldEnterStillWatchingPrompt(
                     stillWatchingEnabled = playerSettingsUiState.stillWatchingEnabled,
                     autoPlayNextEpisodeEnabled = autoPlayNextEpisode,

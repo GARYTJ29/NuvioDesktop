@@ -64,6 +64,8 @@ import com.nuvio.app.features.party.partyMediaKey
 import com.nuvio.app.features.streams.LocalSharedStream
 import com.nuvio.app.features.streams.LocalStreamHighlight
 import com.nuvio.app.features.streams.SharedStream
+import com.nuvio.app.features.streams.withForcedAutoPlay
+import com.nuvio.app.features.tvevening.TvEveningRepository
 
 private data class PendingP2pStreamOpen(
     val stream: StreamItem,
@@ -82,6 +84,7 @@ internal fun StreamDestination(
     openExternalPlayback: suspend (PlayerLaunch) -> Boolean,
     openExternalStreamUrl: (String) -> Boolean,
     onLandscapeLoadingChanged: (Boolean) -> Unit,
+    onTvEveningSourceMissing: (fromIndex: Int) -> Unit,
 ) {
     val onBack = rememberGuardedPopBackStack(navController, route)
     val launch = remember(route.launchId) {
@@ -155,7 +158,10 @@ internal fun StreamDestination(
         hasResolvedVideoId = true
     }
 
-    val playerSettings by PlayerSettingsRepository.uiState.collectAsStateWithLifecycle()
+    val storedPlayerSettings by PlayerSettingsRepository.uiState.collectAsStateWithLifecycle()
+    val playerSettings = remember(storedPlayerSettings, launch.forceAutoPlay) {
+        if (launch.forceAutoPlay) storedPlayerSettings.withForcedAutoPlay() else storedPlayerSettings
+    }
 
     fun p2pSentinelUrl(infoHash: String, fileIdx: Int?): String =
         "torrent://$infoHash${fileIdx?.let { "?index=$it" }.orEmpty()}"
@@ -499,6 +505,7 @@ internal fun StreamDestination(
         season = launch.seasonNumber,
         episode = launch.episodeNumber,
         manualSelection = launch.manualSelection,
+        forceAutoPlay = launch.forceAutoPlay,
     )
     val showLoadingScreen = autoPlayNavigationStarted || resolvingDebridStream || resolvingYouTubeStream || preparingServerStream || streamsUiState.shouldShowAutoPlayLoading(
         expectedRequestToken = expectedStreamsRequestToken,
@@ -593,6 +600,7 @@ internal fun StreamDestination(
                             season = launch.seasonNumber,
                             episode = launch.episodeNumber,
                             manualSelection = launch.manualSelection,
+                            forceAutoPlay = launch.forceAutoPlay,
                         )
                     }
                     return@LaunchedEffect
@@ -710,6 +718,17 @@ internal fun StreamDestination(
         navController.navigate(PlayerRoute(launchId = launchId, title = playerLaunch.title)) {
             popUpTo<StreamRoute> { inclusive = true }
         }
+    }
+
+    // An evening keeps going when an episode has no source to play.
+    val eveningIndex = remember(route.launchId) {
+        if (launch.forceAutoPlay) TvEveningRepository.session?.index else null
+    }
+    val noSourceFound = hasResolvedVideoId && reuseHandled && !reuseNavigated && !autoPlayHandled &&
+        streamsUiState.requestToken == expectedStreamsRequestToken && streamsUiState.autoPlayDecided &&
+        !streamsUiState.isDirectAutoPlayFlow && streamsUiState.autoPlayStream == null
+    LaunchedEffect(noSourceFound, eveningIndex) {
+        if (noSourceFound && eveningIndex != null) onTvEveningSourceMissing(eveningIndex)
     }
 
     if (!hasResolvedVideoId) {
@@ -834,6 +853,7 @@ internal fun StreamDestination(
                                 season = launch.seasonNumber,
                                 episode = launch.episodeNumber,
                                 manualSelection = launch.manualSelection,
+                                forceAutoPlay = launch.forceAutoPlay,
                             )
                         }
                     }
@@ -963,6 +983,35 @@ internal fun StreamDestination(
         )
     }
 
+    // An episode's own video id does not identify its show, so without a parent there is no page to open.
+    val detailRoute = (launch.parentMetaId ?: launch.videoId.takeIf { launch.episodeNumber == null })
+        ?.takeIf { it.isNotBlank() }
+        ?.let { metaId ->
+            DetailRoute(
+                type = launch.parentMetaType ?: launch.type,
+                id = metaId,
+                title = launch.title,
+                episodeFocus = if (launch.episodeNumber != null) {
+                    DetailEpisodeFocus(effectiveVideoId, launch.seasonNumber, launch.episodeNumber)
+                } else {
+                    null
+                },
+            )
+        }
+
+    fun openDetails(target: DetailRoute) {
+        if (navController.currentRoute != route) return
+        val previous = navController.routes.dropLast(1).lastOrNull() as? DetailRoute
+        if (previous?.type == target.type && previous.id == target.id) {
+            onBack()
+        } else {
+            // Replaces this screen, so Back from details returns to where the title was opened.
+            navController.navigate(target) {
+                popUpTo<StreamRoute> { inclusive = true }
+            }
+        }
+    }
+
     LaunchedEffect(reuseNavigated) {
         if (reuseNavigated) {
             StreamsRepository.setOverlayVisible(false)
@@ -1013,6 +1062,7 @@ internal fun StreamDestination(
                 resumePositionMs = launch.resumePositionMs,
                 resumeProgressFraction = launch.resumeProgressFraction,
                 manualSelection = launch.manualSelection,
+                forceAutoPlay = launch.forceAutoPlay,
                 startFromBeginning = launch.startFromBeginning,
                 onStreamSelected = { stream, resolvedResumePositionMs, resolvedResumeProgressFraction ->
                     openSelectedStream(
@@ -1034,6 +1084,7 @@ internal fun StreamDestination(
                     )
                 },
                 onBack = onBack,
+                onOpenDetails = detailRoute?.let { { openDetails(it) } },
                 modifier = Modifier.fillMaxSize(),
             )
         }

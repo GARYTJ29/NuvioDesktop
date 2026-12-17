@@ -99,6 +99,7 @@ import com.nuvio.app.features.search.SearchScreen
 import com.nuvio.app.features.settings.NavBarStyle
 import com.nuvio.app.features.settings.SettingsScreen
 import com.nuvio.app.features.settings.ThemeSettingsRepository
+import com.nuvio.app.features.tvevening.TvEveningPlan
 import com.nuvio.app.features.watchprogress.ContinueWatchingItem
 import com.nuvio.app.isDesktop
 import com.nuvio.app.navigation.AppRoute
@@ -180,6 +181,7 @@ internal data class AppTabActions(
     val onCalendarClick: () -> Unit = {},
     val onContinueWatchingClick: ((ContinueWatchingItem) -> Unit)? = null,
     val onContinueWatchingLongPress: ((ContinueWatchingItem) -> Unit)? = null,
+    val onStartTvEvening: (TvEveningPlan) -> Unit = {},
     val onSwitchProfile: (() -> Unit)? = null,
     val onSettingsPageClick: ((pageName: String, title: String) -> Unit)? = null,
     val onHomescreenSettingsClick: () -> Unit = {},
@@ -258,6 +260,7 @@ internal fun AppTabHost(
                             onPosterLongClick = actions.onPosterLongClick,
                             onContinueWatchingClick = actions.onContinueWatchingClick,
                             onContinueWatchingLongPress = actions.onContinueWatchingLongPress,
+                            onStartTvEvening = actions.onStartTvEvening,
                             continueWatchingDisintegrationRequest = state.continueWatchingDisintegrationRequest,
                             onFolderClick = actions.onFolderClick,
                             onInitialContentRendered = actions.onInitialHomeContentRendered,

@@ -57,10 +57,11 @@ object StreamsRepository {
         season: Int? = null,
         episode: Int? = null,
         manualSelection: Boolean = false,
+        forceAutoPlay: Boolean = false,
     ): String =
-        "$type::$videoId::$season::$episode::$manualSelection"
+        "$type::$videoId::$season::$episode::$manualSelection" + if (forceAutoPlay) "::auto" else ""
 
-    fun load(type: String, videoId: String, parentMetaId: String? = null, season: Int? = null, episode: Int? = null, manualSelection: Boolean = false) {
+    fun load(type: String, videoId: String, parentMetaId: String? = null, season: Int? = null, episode: Int? = null, manualSelection: Boolean = false, forceAutoPlay: Boolean = false) {
         PluginRepository.setLocalPluginSearchPaused(false)
         load(
             type = type,
@@ -69,11 +70,12 @@ object StreamsRepository {
             season = season,
             episode = episode,
             manualSelection = manualSelection,
+            forceAutoPlay = forceAutoPlay,
             forceRefresh = false,
         )
     }
 
-    fun reload(type: String, videoId: String, parentMetaId: String? = null, season: Int? = null, episode: Int? = null, manualSelection: Boolean = false) {
+    fun reload(type: String, videoId: String, parentMetaId: String? = null, season: Int? = null, episode: Int? = null, manualSelection: Boolean = false, forceAutoPlay: Boolean = false) {
         PluginRepository.setLocalPluginSearchPaused(false)
         load(
             type = type,
@@ -82,11 +84,12 @@ object StreamsRepository {
             season = season,
             episode = episode,
             manualSelection = manualSelection,
+            forceAutoPlay = forceAutoPlay,
             forceRefresh = true,
         )
     }
 
-    private fun load(type: String, videoId: String, parentMetaId: String?, season: Int?, episode: Int?, manualSelection: Boolean, forceRefresh: Boolean) {
+    private fun load(type: String, videoId: String, parentMetaId: String?, season: Int?, episode: Int?, manualSelection: Boolean, forceAutoPlay: Boolean, forceRefresh: Boolean) {
         val pluginUiState = if (AppFeaturePolicy.pluginsEnabled) {
             PluginRepository.initialize()
             PluginRepository.uiState.value
@@ -99,6 +102,7 @@ object StreamsRepository {
             season = season,
             episode = episode,
             manualSelection = manualSelection,
+            forceAutoPlay = forceAutoPlay,
         )
         val requestKey = "$requestToken::pluginsGrouped=${pluginUiState.groupStreamsByRepository}"
         val currentState = _uiState.value
@@ -120,7 +124,7 @@ object StreamsRepository {
         _uiState.value = StreamsUiState(requestToken = requestToken)
 
         PlayerSettingsRepository.ensureLoaded()
-        val playerSettings = PlayerSettingsRepository.uiState.value
+        val playerSettings = PlayerSettingsRepository.uiState.value.let { if (forceAutoPlay) it.withForcedAutoPlay() else it }
         val debridSettings = DebridSettingsRepository.snapshot()
         val streamBadgeRules = StreamBadgeSettingsRepository.snapshot()
         val autoPlayMode = playerSettings.streamAutoPlayMode

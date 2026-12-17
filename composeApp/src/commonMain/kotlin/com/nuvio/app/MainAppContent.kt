@@ -137,6 +137,9 @@ import com.nuvio.app.features.library.toMetaPreview
 import com.nuvio.app.features.membership.MemberAccessRepository
 import com.nuvio.app.features.notifications.EpisodeReleaseNotificationsRepository
 import com.nuvio.app.features.p2p.P2pSettingsRepository
+import com.nuvio.app.features.tvevening.TvEveningEpisode
+import com.nuvio.app.features.tvevening.TvEveningPlan
+import com.nuvio.app.features.tvevening.TvEveningRepository
 import com.nuvio.app.features.usenet.UsenetPlayback
 import com.nuvio.app.features.party.PartyEvent
 import com.nuvio.app.features.party.PartyMedia
@@ -784,6 +787,8 @@ internal fun MainAppContent(
         if (inPlaybackFlow) {
             resumePromptItem = null
         }
+        // Leaving playback ends the evening.
+        if (ownsAppRuntime && currentRoute !is StreamRoute && currentRoute !is PlayerRoute) TvEveningRepository.clear()
     }
 
         LaunchedEffect(navController) {
@@ -1030,6 +1035,7 @@ internal fun MainAppContent(
             resumeProgressFraction: Float?,
             manualSelection: Boolean,
             startFromBeginning: Boolean,
+            forceAutoPlay: Boolean = false,
         ) {
             val targetResumePositionMs = if (startFromBeginning) 0L else (resumePositionMs ?: 0L)
             val targetResumeProgressFraction = if (startFromBeginning) null else resumeProgressFraction
@@ -1069,7 +1075,7 @@ internal fun MainAppContent(
                         initialPositionMs = targetResumePositionMs,
                         initialProgressFraction = targetResumeProgressFraction,
                     )
-                    if (externalPlayerSupported && playerSettingsUiState.externalPlayerEnabled) {
+                    if (externalPlayerSupported && playerSettingsUiState.externalPlayerEnabled && !forceAutoPlay) {
                         coroutineScope.launch { openExternalPlayback(playerLaunch) }
                         return
                     }
@@ -1104,6 +1110,7 @@ internal fun MainAppContent(
                     resumeProgressFraction = targetResumeProgressFraction,
                     manualSelection = manualSelection,
                     startFromBeginning = startFromBeginning,
+                    forceAutoPlay = forceAutoPlay,
                 ),
             )
             navController.navigate(
@@ -1313,6 +1320,56 @@ internal fun MainAppContent(
                     manualSelection = manualSelection,
                     startFromBeginning = startFromBeginning,
                 )
+            }
+        }
+
+        fun playTvEveningEpisode(episode: TvEveningEpisode) {
+            val item = episode.item
+            launchPlaybackWithDownloadPreference(
+                type = item.parentMetaType,
+                videoId = item.videoId,
+                parentMetaId = item.parentMetaId,
+                parentMetaType = item.parentMetaType,
+                title = item.title,
+                logo = item.logo,
+                poster = item.poster,
+                background = item.playbackBackground(),
+                seasonNumber = item.seasonNumber,
+                episodeNumber = item.episodeNumber,
+                episodeTitle = item.episodeTitle,
+                episodeThumbnail = item.episodeThumbnail,
+                pauseDescription = item.pauseDescription,
+                resumePositionMs = item.resumePositionMs,
+                resumeProgressFraction = item.resumeProgressFraction,
+                manualSelection = false,
+                startFromBeginning = false,
+                forceAutoPlay = true,
+            )
+        }
+
+        fun continueTvEvening(fromIndex: Int, sourceMissing: Boolean) {
+            val session = TvEveningRepository.session?.takeIf { it.index == fromIndex } ?: return
+            val next = TvEveningRepository.advance(fromIndex, sourceMissing)
+            if (sourceMissing) {
+                coroutineScope.launch {
+                    NuvioToastController.show(getString(Res.string.tv_evening_no_source, session.current.item.title))
+                }
+            }
+            if (next == null && !sourceMissing) return
+            if (navController.currentRoute is PlayerRoute || navController.currentRoute is StreamRoute) {
+                navController.popBackStack()
+            }
+            next?.let(::playTvEveningEpisode)
+        }
+
+        val onStartTvEvening: (TvEveningPlan) -> Unit = { plan ->
+            TvEveningRepository.start(plan)?.let { first ->
+                playTvEveningEpisode(first)
+                coroutineScope.launch {
+                    NuvioToastController.show(
+                        getString(Res.string.tv_evening_started, plan.episodes.size, plan.totalMinutes),
+                    )
+                }
             }
         }
 
@@ -1613,6 +1670,7 @@ internal fun MainAppContent(
                                 onCalendarClick = { navController.navigate(CalendarRoute(calendarTitle)) },
                                 onContinueWatchingClick = onContinueWatchingClick,
                                 onContinueWatchingLongPress = onContinueWatchingLongPress,
+                                onStartTvEvening = onStartTvEvening,
                                 onSwitchProfile = onSwitchProfile,
                                 onSettingsPageClick = if (useNativeNavigation && !isTabletLayout) {
                                     { pageName, title ->
@@ -1751,6 +1809,7 @@ internal fun MainAppContent(
                         p2pEnabled = p2pSettingsUiState.p2pEnabled,
                         openExternalPlayback = ::openExternalPlayback,
                         openExternalStreamUrl = ::openExternalStreamUrl,
+                        onTvEveningSourceMissing = { index -> continueTvEvening(index, sourceMissing = true) },
                     )
                 }
                 entry<PlayerRoute>(
@@ -1791,6 +1850,7 @@ internal fun MainAppContent(
                             }
                         },
                         onOpenPartyMedia = ::openPartyMedia,
+                        onPlayTvEveningNext = { index -> continueTvEvening(index, sourceMissing = false) },
                     )
                 }
                 entry<CatalogRoute> { route ->

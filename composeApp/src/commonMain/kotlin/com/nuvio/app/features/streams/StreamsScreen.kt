@@ -38,6 +38,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.SearchOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -110,6 +111,7 @@ import com.nuvio.app.core.ui.backdropControlColor
 import com.nuvio.app.core.ui.dismissNuvioBottomSheet
 import com.nuvio.app.core.ui.withDuplicateSafeLazyKeys
 import com.nuvio.app.core.ui.featherArtwork
+import com.nuvio.app.core.ui.nuvioFocusBorder
 import com.nuvio.app.core.ui.rememberArtworkBackdrop
 import com.nuvio.app.core.ui.platformTouchScroll
 import com.nuvio.app.features.downloads.DownloadsRepository
@@ -164,6 +166,7 @@ fun StreamsScreen(
     resumePositionMs: Long? = null,
     resumeProgressFraction: Float? = null,
     manualSelection: Boolean = false,
+    forceAutoPlay: Boolean = false,
     startFromBeginning: Boolean = false,
     showLoadingScreen: Boolean = false,
     onStreamSelected: (stream: StreamItem, resumePositionMs: Long?, resumeProgressFraction: Float?) -> Unit = { _, _, _ -> },
@@ -174,6 +177,7 @@ fun StreamsScreen(
         resumeProgressFraction: Float?,
     ) -> Unit = { _, _, _, _ -> },
     onBack: () -> Unit,
+    onOpenDetails: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val uiState by StreamsRepository.uiState.collectAsStateWithLifecycle()
@@ -244,6 +248,7 @@ fun StreamsScreen(
             season = seasonNumber,
             episode = episodeNumber,
             manualSelection = manualSelection,
+            forceAutoPlay = forceAutoPlay,
         )
     }
 
@@ -277,6 +282,7 @@ fun StreamsScreen(
             season = seasonNumber,
             episode = episodeNumber,
             manualSelection = manualSelection,
+            forceAutoPlay = forceAutoPlay,
         )
     }
 
@@ -407,7 +413,9 @@ fun StreamsScreen(
                 buttonSize = if (isDesktop) 48.dp else 40.dp,
                 iconSize = if (isDesktop) 24.dp else 20.dp,
             )
-
+            if (onOpenDetails != null) {
+                StreamDetailsButton(onClick = onOpenDetails)
+            }
         }
 
 
@@ -514,6 +522,46 @@ fun StreamsScreen(
                 )
             },
         )
+    }
+}
+
+/** Opens the title's details page. Labelled on desktop, icon only where the header is narrow. */
+@Composable
+private fun StreamDetailsButton(onClick: () -> Unit) {
+    val label = stringResource(Res.string.cw_action_go_to_details)
+    val shape = RoundedCornerShape(50)
+    val contentColor = MaterialTheme.colorScheme.onBackground
+    Row(
+        modifier = Modifier
+            .height(if (isDesktop) 48.dp else 40.dp)
+            .clip(shape)
+            .background(
+                if (isDesktop) {
+                    Color.Black.copy(alpha = 0.34f)
+                } else {
+                    MaterialTheme.colorScheme.background.copy(alpha = 0.45f)
+                },
+            )
+            .nuvioFocusBorder(shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = if (isDesktop) 16.dp else 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Info,
+            contentDescription = if (isDesktop) null else label,
+            tint = contentColor,
+            modifier = Modifier.size(20.dp),
+        )
+        if (isDesktop) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                color = contentColor,
+                maxLines = 1,
+            )
+        }
     }
 }
 
