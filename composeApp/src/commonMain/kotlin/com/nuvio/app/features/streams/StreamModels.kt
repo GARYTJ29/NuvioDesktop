@@ -13,6 +13,15 @@ data class StreamSubtitle(
     val headers: Map<String, String>? = null
 )
 
+/** How a YouTube stream plays on desktop. */
+enum class YouTubePlayerChoice(val label: String) {
+    /** YouTube's own player in a web view. */
+    EMBEDDED("Embedded player"),
+
+    /** Nuvio's player on extracted streams, the way trailers play. */
+    BUILT_IN("Built-in player"),
+}
+
 data class StreamItem(
     val name: String? = null,
     val title: String? = null,
@@ -22,6 +31,8 @@ data class StreamItem(
     val fileIdx: Int? = null,
     val externalUrl: String? = null,
     val ytId: String? = null,
+    /** The player for a [ytId]-only stream; null leaves the choice to [YouTubeStreamResolver]. */
+    val youTubePlayer: YouTubePlayerChoice? = null,
     val sources: List<String> = emptyList(),
     val sourceName: String? = null,
     val addonName: String,

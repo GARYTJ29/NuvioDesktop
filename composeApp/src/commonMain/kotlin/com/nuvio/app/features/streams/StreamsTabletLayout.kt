@@ -596,13 +596,17 @@ private fun TabletEpisodeInfoPanel(
                     ?: episodeTitle?.takeIf { it.isNotBlank() }
                     ?: stringResource(Res.string.streams_episode_fallback_title),
             ),
+            // Artwork behind this label can be any colour, so it carries its own scrim.
+            modifier = Modifier
+                .clip(RoundedCornerShape(12.dp))
+                .background(Color.Black.copy(alpha = 0.65f))
+                .padding(horizontal = 14.dp, vertical = 6.dp),
             style = MaterialTheme.typography.bodyLarge.copy(
                 fontSize = 16.sp,
                 lineHeight = 24.sp,
                 fontWeight = FontWeight.SemiBold,
-                shadow = textShadow,
             ),
-            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.95f),
+            color = Color.White,
             textAlign = TextAlign.Center,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,

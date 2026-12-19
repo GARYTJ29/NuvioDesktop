@@ -4,6 +4,7 @@ import co.touchlab.kermit.Logger
 import com.nuvio.app.core.storage.DesktopCache
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.concurrent.thread
 
 internal interface NativePlayerEventSink {
     fun onPlayerEvent(type: String, value: Double)
@@ -241,6 +242,12 @@ internal object NativePlayerBridge {
         loadNativeRuntimeDependencies(platform, directory)
         System.load(directory.resolve(libraryName).absolutePath)
         nativeLibraryDirectory = directory
+        if (platform == DesktopHostOs.WINDOWS) {
+            thread(name = "nuvio-player-cache-cleanup", isDaemon = true) {
+                runCatching { DesktopCache.pruneOldVersions(directory.toPath(), libraryName) }
+                    .onFailure { error -> log.w(error) { "could not clean up old player copies" } }
+            }
+        }
     }
 
     private fun findPackagedApplicationLibrary(platformDir: String, libraryName: String): File? {

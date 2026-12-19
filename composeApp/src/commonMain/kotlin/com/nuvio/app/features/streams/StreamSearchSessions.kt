@@ -253,7 +253,7 @@ private fun CoroutineScope.launchStreamSearchTasks(
                     addonName = addon.addonName,
                     addonId = addon.addonId,
                     addonLogo = addon.manifest.logoUrl,
-                )
+                ).splitByYouTubePlayer()
             }.fold(
                 onSuccess = { streams ->
                     log.d { "Got ${streams.size} streams from ${addon.addonName}" }

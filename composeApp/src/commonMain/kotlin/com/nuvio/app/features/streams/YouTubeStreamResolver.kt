@@ -4,6 +4,7 @@ import co.touchlab.kermit.Logger
 import com.nuvio.app.core.build.AppFeaturePolicy
 import com.nuvio.app.features.addons.httpGetText
 import com.nuvio.app.features.trailer.TrailerPlaybackResolver
+import com.nuvio.app.features.trailer.TrailerPlaybackSource
 import com.nuvio.app.isDesktop
 import kotlinx.coroutines.CancellationException
 
@@ -13,13 +14,16 @@ import kotlinx.coroutines.CancellationException
  * With in-app YouTube stream playback the video is resolved on the device to a URL the
  * player can open. Without it, the stream becomes an external link to the
  * video's watch page. With [playInEmbeddedPlayer] (desktop) the stream gets the watch
- * page URL, which the desktop player plays in YouTube's embedded player.
+ * page URL, which the desktop player plays in YouTube's embedded player, unless it asks for
+ * [YouTubePlayerChoice.BUILT_IN], which plays the same extracted source as a trailer.
  */
 class YouTubeStreamResolver(
     private val inAppPlaybackEnabled: Boolean,
     private val playInEmbeddedPlayer: Boolean = false,
     /** Turns the resolved HLS master playlist URL into the URL handed to the player. */
     private val toPlayerUrl: suspend (String) -> String = { it },
+    /** The video and audio URLs the trailer player uses. */
+    private val extractTrailerSource: suspend (String) -> TrailerPlaybackSource? = { null },
     private val extractSingleUrl: suspend (String) -> String?,
 ) {
     /**
@@ -30,7 +34,10 @@ class YouTubeStreamResolver(
         val videoId = stream.youTubeIdToResolve ?: return stream
         val watchUrl = watchUrl(videoId)
         if (!inAppPlaybackEnabled) return stream.copy(externalUrl = watchUrl)
-        if (playInEmbeddedPlayer) return stream.copy(url = watchUrl)
+        if (playInEmbeddedPlayer) {
+            if (stream.youTubePlayer != YouTubePlayerChoice.BUILT_IN) return stream.copy(url = watchUrl)
+            return stream.copy(url = extractTrailerSource(watchUrl)?.toMpvUrl() ?: return null)
+        }
         return stream.copy(url = extractPlayerUrl(watchUrl) ?: return null)
     }
 
@@ -48,6 +55,7 @@ class YouTubeStreamResolver(
                 // desktop plays them in the embedded player and extracts only as a fallback.
                 playInEmbeddedPlayer = isDesktop,
                 toPlayerUrl = { masterUrl -> if (isDesktop) mpvSingleVariantUrl(masterUrl) else masterUrl },
+                extractTrailerSource = { url -> TrailerPlaybackResolver.resolveFromYouTubeUrl(url) },
                 extractSingleUrl = { url -> TrailerPlaybackResolver.resolveSingleUrlFromYouTubeUrl(url) },
             )
         }
@@ -68,6 +76,11 @@ class YouTubeStreamResolver(
             return selection?.let(YouTubeHlsMaster::mpvEdlUrl) ?: masterUrl
         }
 
+        private fun TrailerPlaybackSource.toMpvUrl(): String {
+            val audio = audioUrl?.takeIf { it.isNotBlank() && it != videoUrl } ?: return videoUrl
+            return YouTubeHlsMaster.mpvEdlUrl(YouTubeHlsMaster.Selection(videoUrl = videoUrl, audioUrl = audio))
+        }
+
         fun watchUrl(videoId: String): String = "https://www.youtube.com/watch?v=$videoId"
 
         private val videoIdPattern = Regex(
@@ -78,5 +91,19 @@ class YouTubeStreamResolver(
 
         /** The video id of a YouTube watch, embed, shorts or youtu.be URL, or null for any other URL. */
         fun videoIdFromUrl(url: String): String? = videoIdPattern.matchEntire(url.trim())?.groupValues?.get(1)
+    }
+}
+
+/**
+ * Lists every YouTube-only stream once per [YouTubePlayerChoice], so either player can be picked.
+ * Only desktop has both players; elsewhere the list is returned as it is.
+ */
+internal fun List<StreamItem>.splitByYouTubePlayer(enabled: Boolean = isDesktop): List<StreamItem> {
+    if (!enabled) return this
+    return flatMap { stream ->
+        if (stream.youTubeIdToResolve == null || stream.youTubePlayer != null) return@flatMap listOf(stream)
+        YouTubePlayerChoice.entries.map { player ->
+            stream.copy(name = "${stream.streamLabel} - ${player.label}", youTubePlayer = player)
+        }
     }
 }

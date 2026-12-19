@@ -1,5 +1,6 @@
 package com.nuvio.app.features.streams
 
+import com.nuvio.app.features.trailer.TrailerPlaybackSource
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -143,6 +144,53 @@ class YouTubeStreamResolverTest {
             "https://example.com/watch?v=$videoId",
             "https://www.youtube.com/channel/UC1234567890",
         ).forEach { url -> assertNull(YouTubeStreamResolver.videoIdFromUrl(url), url) }
+    }
+
+    @Test
+    fun `built-in player choice plays the trailer source`() = runTest {
+        var source: TrailerPlaybackSource? = TrailerPlaybackSource("https://v.test/a", "https://a.test/b")
+        val requested = mutableListOf<String>()
+        val resolver = YouTubeStreamResolver(
+            inAppPlaybackEnabled = true,
+            playInEmbeddedPlayer = true,
+            extractTrailerSource = { url ->
+                requested += url
+                source
+            },
+        ) { manifestUrl }
+        val stream = ytIdStream().copy(youTubePlayer = YouTubePlayerChoice.BUILT_IN)
+
+        assertEquals(
+            "edl://!no_clip;!no_chapters;%16%https://v.test/a;" +
+                "!new_stream;!no_clip;!no_chapters;%16%https://a.test/b",
+            resolver.resolve(stream)?.url,
+        )
+        assertEquals(listOf(watchUrl), requested)
+
+        source = TrailerPlaybackSource(manifestUrl)
+        assertEquals(manifestUrl, resolver.resolve(stream)?.url)
+
+        source = null
+        assertNull(resolver.resolve(stream))
+    }
+
+    @Test
+    fun `a YouTube-only stream is listed once per player`() {
+        val stream = ytIdStream()
+        val external = ytIdStream().copy(externalUrl = "https://example.com/watch")
+
+        val split = listOf(stream, external).splitByYouTubePlayer(enabled = true)
+
+        assertEquals(
+            listOf("YouTube - Embedded player", "YouTube - Built-in player", "YouTube"),
+            split.map { it.name },
+        )
+        assertEquals(
+            listOf(YouTubePlayerChoice.EMBEDDED, YouTubePlayerChoice.BUILT_IN, null),
+            split.map { it.youTubePlayer },
+        )
+        assertEquals(split, split.splitByYouTubePlayer(enabled = true))
+        assertEquals(listOf(stream), listOf(stream).splitByYouTubePlayer(enabled = false))
     }
 
     private fun ytIdStream(ytId: String? = videoId): StreamItem = StreamItem(
