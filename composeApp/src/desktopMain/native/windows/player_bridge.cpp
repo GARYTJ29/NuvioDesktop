@@ -7,8 +7,17 @@
 #include <dwmapi.h>
 #include <shlobj.h>
 #include <wrl.h>
+#include <wrl/wrappers/corewrappers.h>
 #include <WebView2.h>
 #include <jni.h>
+// System Media Transport Controls: hardware media keys, Bluetooth headsets and
+// the Windows media flyout reach the player through this.
+#include <roapi.h>
+#include <windows.foundation.h>
+#include <windows.media.h>
+#include <windows.storage.streams.h>
+#include <systemmediatransportcontrolsinterop.h>
+#pragma comment(lib, "runtimeobject.lib")
 
 #include <algorithm>
 #include <atomic>
@@ -62,6 +71,9 @@ typedef struct mpv_event_end_file {
     mpv_end_file_reason reason;
     int error;
 } mpv_event_end_file;
+
+// Values from mpv's client.h (mpv_log_level).
+enum { MPV_LOG_LEVEL_ERROR = 20 };
 
 typedef struct mpv_event_log_message {
     const char *prefix;
@@ -282,6 +294,28 @@ bool getMonitorRect(HWND hwnd, bool workArea, RECT &rect) {
     if (width <= 0 || height <= 0) return false;
 
     return true;
+}
+
+// Pixel size of the display mode on the monitor holding most of hwnd. The mode
+// is in real pixels whatever the process's DPI awareness, so mixed-scaling
+// setups (a 4K at 150% beside a 1080p at 100%) report true sizes.
+bool monitorModeSize(HWND hwnd, int &width, int &height) {
+    HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    if (!monitor) return false;
+    MONITORINFOEXW info = {};
+    info.cbSize = sizeof(info);
+    if (!GetMonitorInfoW(monitor, &info)) return false;
+    DEVMODEW mode = {};
+    mode.dmSize = sizeof(mode);
+    if (EnumDisplaySettingsW(info.szDevice, ENUM_CURRENT_SETTINGS, &mode) &&
+        mode.dmPelsWidth > 0 && mode.dmPelsHeight > 0) {
+        width = (int)mode.dmPelsWidth;
+        height = (int)mode.dmPelsHeight;
+        return true;
+    }
+    width = info.rcMonitor.right - info.rcMonitor.left;
+    height = info.rcMonitor.bottom - info.rcMonitor.top;
+    return width > 0 && height > 0;
 }
 
 RECT resolveBorderlessFullscreenRect(HWND hwnd, int x, int y, int width, int height) {
@@ -534,6 +568,107 @@ bool unifiedMemoryGpu() {
     return unified;
 }
 
+// ---- DLSS frame generation (libmpv's vf_dlssfg + nuvio_fg.dll) ----
+// The filter, its bridge (nuvio_fg.dll) and NVIDIA's runtime (nvngx_dlssg.dll)
+// ship next to this DLL. Frame generation is offered only when both files are
+// there and the machine has an NVIDIA GPU; whether DLSS-G actually runs (RTX
+// 40+, driver, HAGS) is reported by the filter once it starts.
+constexpr uint32_t kNvidiaVendorId = 0x10DE;
+constexpr int kMaxFrameGenerationMultiplier = 4;
+
+// Multiplier the next player starts with (0 = off), set from Kotlin.
+std::atomic<int> gFrameGenerationPreference{0};
+
+int clampFrameGenerationMultiplier(int multiplier) {
+    if (multiplier < 2) return 0;
+    return std::min(multiplier, kMaxFrameGenerationMultiplier);
+}
+
+std::wstring frameGenerationBridgePath() {
+    std::wstring directory = moduleDirectory();
+    return directory.empty() ? std::wstring() : directory + L"\\nuvio_fg.dll";
+}
+
+bool fileExists(const std::wstring &path) {
+    if (path.empty()) return false;
+    DWORD attributes = GetFileAttributesW(path.c_str());
+    return attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+struct DxgiAdapterInfo {
+    bool primaryIsNvidia = false;
+    bool anyNvidia = false;
+};
+
+DxgiAdapterInfo dxgiAdapterInfo() {
+    static const DxgiAdapterInfo info = []() {
+        DxgiAdapterInfo result;
+        // The default device sits on adapter 0, which is what mpv picks
+        // without d3d11-adapter; its factory lists the others.
+        ComPtr<ID3D11Device> device;
+        if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, nullptr))) {
+            return result;
+        }
+        ComPtr<IDXGIDevice> dxgiDevice;
+        ComPtr<IDXGIAdapter> primary;
+        if (FAILED(device.As(&dxgiDevice)) || FAILED(dxgiDevice->GetAdapter(&primary))) {
+            return result;
+        }
+        DXGI_ADAPTER_DESC primaryDesc = {};
+        if (SUCCEEDED(primary->GetDesc(&primaryDesc))) {
+            result.primaryIsNvidia = primaryDesc.VendorId == kNvidiaVendorId;
+        }
+        result.anyNvidia = result.primaryIsNvidia;
+        ComPtr<IDXGIFactory1> factory;
+        if (SUCCEEDED(primary->GetParent(IID_PPV_ARGS(&factory)))) {
+            ComPtr<IDXGIAdapter1> adapter;
+            for (UINT index = 0; factory->EnumAdapters1(index, &adapter) != DXGI_ERROR_NOT_FOUND; index++) {
+                DXGI_ADAPTER_DESC1 desc = {};
+                if (SUCCEEDED(adapter->GetDesc1(&desc)) && desc.VendorId == kNvidiaVendorId) {
+                    result.anyNvidia = true;
+                }
+                adapter.Reset();
+            }
+        }
+        return result;
+    }();
+    return info;
+}
+
+std::wstring executableDirectory() {
+    wchar_t buffer[MAX_PATH] = {};
+    DWORD length = GetModuleFileNameW(nullptr, buffer, MAX_PATH);
+    if (length == 0 || length >= MAX_PATH) return std::wstring();
+    std::wstring path(buffer, buffer + length);
+    size_t separator = path.find_last_of(L"\\/");
+    return separator == std::wstring::npos ? std::wstring() : path.substr(0, separator);
+}
+
+// Folder holding NVIDIA's nvngx_dlssg.dll, or empty when it isn't installed.
+// It is not bundled in the app jar: scripts\build.bat copies it next to
+// NuvioDesktop.exe, while this DLL runs from the extracted runtime cache.
+// A copy next to this DLL (a local build that dropped it into
+// native\windows\runtime) wins.
+std::wstring frameGenerationRuntimeDirectory() {
+    static const std::wstring directory = []() {
+        for (const std::wstring &candidate : {moduleDirectory(), executableDirectory()}) {
+            if (!candidate.empty() && fileExists(candidate + L"\\nvngx_dlssg.dll")) return candidate;
+        }
+        return std::wstring();
+    }();
+    return directory;
+}
+
+// Both DLLs present and an NVIDIA GPU: only then does the player show the FG button.
+bool frameGenerationAvailable() {
+    static const bool available = []() {
+        return fileExists(frameGenerationBridgePath()) &&
+            !frameGenerationRuntimeDirectory().empty() &&
+            dxgiAdapterInfo().anyNvidia;
+    }();
+    return available;
+}
+
 struct MpvApi {
     using mpv_create_fn = mpv_handle *(*)();
     using mpv_initialize_fn = int (*)(mpv_handle *);
@@ -650,6 +785,10 @@ MpvApi &mpvApi() {
 }
 
 class WindowsMpvWebPlayer;
+// Windows keeps one media session per top-level window, and a trailer player and
+// the main player can live in the same window. The newest player owns it: only
+// the owner answers media buttons and only the owner may close the session.
+std::atomic<WindowsMpvWebPlayer *> gMediaSessionOwner{nullptr};
 LRESULT CALLBACK messageWindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
 LRESULT CALLBACK containerWindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
 
@@ -1035,6 +1174,7 @@ public:
 
     void onTimer() {
         if (shuttingDown.load()) return;
+        if (refreshRtxTargetSize()) applyVideoFilter();
         layoutNativeSubviews();
         syncControls();
     }
@@ -1053,6 +1193,57 @@ public:
     void requestFocus() {
         postUiTask([self = shared_from_this()]() {
             self->focusNativeControls();
+        });
+    }
+
+    // Called every 250 ms. enabled is the user's setting: off closes the session
+    // so media keys and headphone buttons go to other apps. playing is the app's
+    // view (the YouTube embed plays outside mpv, so mpv's pause flag is not the
+    // truth); Windows reads it to decide whether a play/pause key means Play or Pause.
+    void updateMediaSession(bool enabled, bool playing) {
+        int next = !enabled ? 2 : (playing ? 1 : 0);
+        if (mediaSessionState.exchange(next) == next) return;
+        postUiTask([self = shared_from_this(), enabled, playing]() {
+            if (self->shuttingDown.load()) return;
+            if (!enabled) {
+                self->teardownMediaSession();
+                return;
+            }
+            if (!self->mediaControls) self->setupMediaSession();
+            if (!self->mediaControls) return;
+            if (!self->claimMediaSession()) {
+                // Not ours to show: forget it so it is pushed again once we own it.
+                self->mediaSessionState.store(-1);
+                return;
+            }
+            self->mediaControls->put_PlaybackStatus(
+                playing ? ABI::Windows::Media::MediaPlaybackStatus_Playing
+                        : ABI::Windows::Media::MediaPlaybackStatus_Paused
+            );
+        });
+    }
+
+    void setNowPlayingMetadata(const std::string &title, const std::string &subtitle, const std::string &artworkUrl) {
+        postUiTask([self = shared_from_this(), title = toWide(title), subtitle = toWide(subtitle), artworkUrl = toWide(artworkUrl)]() {
+            if (self->shuttingDown.load()) return;
+            self->mediaTitle = title;
+            self->mediaSubtitle = subtitle;
+            self->mediaArtworkUrl = artworkUrl;
+            if (self->mediaControls && self->claimMediaSession()) {
+                self->applyMediaMetadata();
+            }
+        });
+    }
+
+    // Runs a script in the controls page, e.g. a gamepad press read natively.
+    // Dropped until the page is ready: a press made while it loads has nothing
+    // to act on yet.
+    void executeScript(const std::string &script) {
+        if (script.empty()) return;
+        std::wstring wideScript = toWide(script);
+        postUiTask([self = shared_from_this(), wideScript]() {
+            if (self->shuttingDown.load() || !self->webView || !self->controlsWebReady.load()) return;
+            self->webView->ExecuteScript(wideScript.c_str(), nullptr);
         });
     }
 
@@ -1483,6 +1674,15 @@ private:
     EventRegistrationToken messageToken = {};
     EventRegistrationToken acceleratorToken = {};
 
+    // Media session (UI thread only, except mediaSessionState).
+    ComPtr<ABI::Windows::Media::ISystemMediaTransportControls> mediaControls;
+    EventRegistrationToken mediaButtonToken = {};
+    // What the app last asked for: -1 unknown, 0 paused, 1 playing, 2 session off.
+    std::atomic_int mediaSessionState{-1};
+    std::wstring mediaTitle;
+    std::wstring mediaSubtitle;
+    std::wstring mediaArtworkUrl;
+
     std::mutex uiTaskMutex;
     std::deque<std::function<void()>> uiTasks;
 
@@ -1493,6 +1693,25 @@ private:
     bool rtxSuperResolution = false;
     bool rtxHdr = false;
     std::string appliedVideoFilter;
+    // Frame generation. fgMultiplier is what the user asked for (0 = off);
+    // fgActive is what the filter reported running (0 until it starts).
+    // fgStatus: "off" | "starting" | "on" | "failed".
+    std::mutex fgMutex;
+    bool fgAvailable = false;
+    int fgMultiplier = 0;
+    int fgActive = 0;
+    std::string fgStatus = "off";
+    std::string fgReason;
+    // mpv renders through D3D11 on the NVIDIA GPU with d3d11va frames.
+    bool nvidiaPipeline = false;
+    std::atomic_bool rtxSourceIsSdr = false;
+    // RTX VSR scales the source up to the monitor the player is on: the source's
+    // display size (0 until mpv reports it) and that monitor's mode size.
+    std::atomic_int rtxSourceWidth{0};
+    std::atomic_int rtxSourceHeight{0};
+    std::atomic_int rtxTargetWidth{0};
+    std::atomic_int rtxTargetHeight{0};
+    int decoderPriorityValue = 1;
     std::atomic_bool shuttingDown = false;
     std::atomic_bool hwdecLogged = false;  // one-shot log for hwdec-current
 
@@ -1523,6 +1742,8 @@ private:
     std::mutex controlsMutex;
     std::string pendingControlsJson;
     double initialStartSeconds = 0.0;
+    // Set once thumbfast.lua was handed to mpv; hover previews are dropped otherwise.
+    bool thumbfastLoaded = false;
 
     friend LRESULT CALLBACK messageWindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
     friend LRESULT CALLBACK containerWindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
@@ -1635,6 +1856,7 @@ private:
         if (messageHwnd) {
             KillTimer(messageHwnd, NUVIO_TIMER_ID);
         }
+        teardownMediaSession();
         if (webView && messageToken.value != 0) {
             webView->remove_WebMessageReceived(messageToken);
             messageToken.value = 0;
@@ -1662,6 +1884,178 @@ private:
             OleUninitialize();
             didOleInitialize = false;
         }
+    }
+
+    // Registers the player with Windows' System Media Transport Controls for the
+    // top-level window, so keyboard media keys, Bluetooth headsets (AirPods) and
+    // the media flyout control it. Opened on the first updateMediaSession with
+    // the setting on. Failure only loses media keys, so it is logged, never
+    // thrown. UI thread.
+    void setupMediaSession() {
+        using namespace ABI::Windows::Media;
+        using Microsoft::WRL::Wrappers::HStringReference;
+
+        HWND root = hostHwnd ? GetAncestor(hostHwnd, GA_ROOT) : nullptr;
+        if (!root) return;
+
+        ComPtr<ISystemMediaTransportControlsInterop> interop;
+        HRESULT hr = RoGetActivationFactory(
+            HStringReference(RuntimeClass_Windows_Media_SystemMediaTransportControls).Get(),
+            IID_PPV_ARGS(&interop)
+        );
+        if (FAILED(hr)) {
+            logMediaSessionFailure("RoGetActivationFactory(SystemMediaTransportControls)", hr);
+            return;
+        }
+        ComPtr<ISystemMediaTransportControls> controls;
+        hr = interop->GetForWindow(root, IID_PPV_ARGS(&controls));
+        if (FAILED(hr)) {
+            logMediaSessionFailure("ISystemMediaTransportControlsInterop::GetForWindow", hr);
+            return;
+        }
+
+        using ButtonHandler = ABI::Windows::Foundation::ITypedEventHandler<
+            SystemMediaTransportControls *, SystemMediaTransportControlsButtonPressedEventArgs *>;
+        std::weak_ptr<WindowsMpvWebPlayer> weak = shared_from_this();
+        // Agile (FtmBase): Windows raises ButtonPressed on a thread-pool thread.
+        auto handler = Microsoft::WRL::Callback<Microsoft::WRL::Implements<
+            Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>, ButtonHandler, Microsoft::WRL::FtmBase>>(
+            [weak](ISystemMediaTransportControls *, ISystemMediaTransportControlsButtonPressedEventArgs *args) -> HRESULT {
+                SystemMediaTransportControlsButton button;
+                if (!args || FAILED(args->get_Button(&button))) return S_OK;
+                if (auto self = weak.lock()) self->onMediaButton(button);
+                return S_OK;
+            }
+        );
+        if (!handler) return;
+        hr = controls->add_ButtonPressed(handler.Get(), &mediaButtonToken);
+        if (FAILED(hr)) {
+            logMediaSessionFailure("SystemMediaTransportControls::add_ButtonPressed", hr);
+            return;
+        }
+
+        mediaControls = controls;
+        gMediaSessionOwner.store(this);
+        enableMediaSession();
+        mediaControls->put_PlaybackStatus(MediaPlaybackStatus_Stopped);
+        applyMediaMetadata();
+    }
+
+    void enableMediaSession() {
+        mediaControls->put_IsEnabled(true);
+        mediaControls->put_IsPlayEnabled(true);
+        mediaControls->put_IsPauseEnabled(true);
+        mediaControls->put_IsStopEnabled(true);
+        mediaControls->put_IsNextEnabled(true);
+        mediaControls->put_IsPreviousEnabled(true);
+        mediaControls->put_IsFastForwardEnabled(true);
+        mediaControls->put_IsRewindEnabled(true);
+    }
+
+    // Takes the window's media session if nobody holds it, e.g. after the newer
+    // player that took it over has closed. True when this player owns it. UI thread.
+    bool claimMediaSession() {
+        if (!mediaControls) return false;
+        WindowsMpvWebPlayer *expected = nullptr;
+        if (gMediaSessionOwner.compare_exchange_strong(expected, this)) {
+            enableMediaSession();
+            applyMediaMetadata();
+            return true;
+        }
+        return expected == this;
+    }
+
+    void applyMediaMetadata() {
+        using namespace ABI::Windows::Media;
+        using Microsoft::WRL::Wrappers::HStringReference;
+        if (!mediaControls) return;
+
+        ComPtr<ISystemMediaTransportControlsDisplayUpdater> updater;
+        if (FAILED(mediaControls->get_DisplayUpdater(&updater)) || !updater) return;
+        updater->ClearAll();
+        updater->put_Type(MediaPlaybackType_Video);
+        ComPtr<IVideoDisplayProperties> video;
+        if (SUCCEEDED(updater->get_VideoProperties(&video)) && video) {
+            const std::wstring title = mediaTitle.empty() ? std::wstring(L"Nuvio") : mediaTitle;
+            video->put_Title(HStringReference(title.c_str(), (UINT32)title.size()).Get());
+            if (!mediaSubtitle.empty()) {
+                video->put_Subtitle(HStringReference(mediaSubtitle.c_str(), (UINT32)mediaSubtitle.size()).Get());
+            }
+        }
+        if (!mediaArtworkUrl.empty()) {
+            ComPtr<ABI::Windows::Foundation::IUriRuntimeClassFactory> uriFactory;
+            ComPtr<ABI::Windows::Foundation::IUriRuntimeClass> uri;
+            ComPtr<ABI::Windows::Storage::Streams::IRandomAccessStreamReferenceStatics> streamStatics;
+            ComPtr<ABI::Windows::Storage::Streams::IRandomAccessStreamReference> thumbnail;
+            if (SUCCEEDED(RoGetActivationFactory(
+                    HStringReference(RuntimeClass_Windows_Foundation_Uri).Get(), IID_PPV_ARGS(&uriFactory))) &&
+                SUCCEEDED(uriFactory->CreateUri(
+                    HStringReference(mediaArtworkUrl.c_str(), (UINT32)mediaArtworkUrl.size()).Get(), &uri)) &&
+                SUCCEEDED(RoGetActivationFactory(
+                    HStringReference(RuntimeClass_Windows_Storage_Streams_RandomAccessStreamReference).Get(),
+                    IID_PPV_ARGS(&streamStatics))) &&
+                SUCCEEDED(streamStatics->CreateFromUri(uri.Get(), &thumbnail))) {
+                updater->put_Thumbnail(thumbnail.Get());
+            }
+        }
+        updater->Update();
+    }
+
+    // Any thread (Windows' thread pool). Play/Pause go through the app as
+    // mediaPlay/mediaPause so party sync and the YouTube embed see them; the
+    // skip buttons seek like the arrow keys, as on macOS.
+    void onMediaButton(ABI::Windows::Media::SystemMediaTransportControlsButton button) {
+        using namespace ABI::Windows::Media;
+        const char *eventType = nullptr;
+        switch (button) {
+            case SystemMediaTransportControlsButton_Play:
+                eventType = "mediaPlay";
+                break;
+            case SystemMediaTransportControlsButton_Pause:
+            case SystemMediaTransportControlsButton_Stop:
+                eventType = "mediaPause";
+                break;
+            case SystemMediaTransportControlsButton_Next:
+            case SystemMediaTransportControlsButton_FastForward:
+                eventType = "keyboardSeekForward";
+                break;
+            case SystemMediaTransportControlsButton_Previous:
+            case SystemMediaTransportControlsButton_Rewind:
+                eventType = "keyboardSeekBack";
+                break;
+            default:
+                return;
+        }
+        postUiTask([self = shared_from_this(), type = std::string(eventType)]() {
+            if (self->shuttingDown.load() || gMediaSessionOwner.load() != self.get()) return;
+            self->sendPlayerEvent(type, 0.0);
+        });
+    }
+
+    // UI thread. Closes the session only if this player still owns it, so a
+    // trailer player closing does not hide the main player's session.
+    void teardownMediaSession() {
+        if (!mediaControls) return;
+        if (mediaButtonToken.value != 0) {
+            mediaControls->remove_ButtonPressed(mediaButtonToken);
+            mediaButtonToken.value = 0;
+        }
+        WindowsMpvWebPlayer *expected = this;
+        if (gMediaSessionOwner.compare_exchange_strong(expected, nullptr)) {
+            mediaControls->put_PlaybackStatus(ABI::Windows::Media::MediaPlaybackStatus_Closed);
+            ComPtr<ABI::Windows::Media::ISystemMediaTransportControlsDisplayUpdater> updater;
+            if (SUCCEEDED(mediaControls->get_DisplayUpdater(&updater)) && updater) {
+                updater->ClearAll();
+                updater->Update();
+            }
+            mediaControls->put_IsEnabled(false);
+        }
+        mediaControls.Reset();
+    }
+
+    void logMediaSessionFailure(const char *step, HRESULT hr) {
+        std::string message = hresultMessage(step, hr) + " (media keys unavailable)";
+        sendPlayerLog("nuvio-media-session", 30, message.c_str());
     }
 
     void postUiTask(std::function<void()> task) {
@@ -1824,7 +2218,18 @@ private:
     ) {
         MpvApi &api = mpvApi();
         bool rtxVideoEnabled = nvidiaRtxSuperResolutionEnabled || nvidiaRtxHdrEnabled;
-        bool fastProfile = !rtxVideoEnabled && unifiedMemoryGpu();
+        decoderPriorityValue = decoderPriority;
+        {
+            std::lock_guard<std::mutex> lock(fgMutex);
+            fgAvailable = frameGenerationAvailable();
+            fgMultiplier = fgAvailable ? clampFrameGenerationMultiplier(gFrameGenerationPreference.load()) : 0;
+            fgActive = 0;
+            fgStatus = fgMultiplier > 0 ? "starting" : "off";
+            fgReason.clear();
+        }
+        bool frameGenerationEnabled = fgMultiplier > 0;
+        nvidiaPipeline = rtxVideoEnabled || frameGenerationEnabled;
+        bool fastProfile = !nvidiaPipeline && unifiedMemoryGpu();
         {
             std::lock_guard<std::mutex> lock(mpvMutex);
             // libmpv requires LC_NUMERIC=C: non-"C" locales that use comma
@@ -1849,7 +2254,7 @@ private:
             setMpvOptionStringLocked("stop-playback-on-init-failure", "no");
             setMpvOptionStringLocked("volume-max", "200");
             setMpvOptionStringLocked("vo", "gpu-next,gpu,");
-            if (rtxVideoEnabled) {
+            if (nvidiaPipeline) {
                 setMpvOptionStringLocked("gpu-api", "d3d11");
                 setMpvOptionStringLocked("hwdec", "d3d11va");
                 setMpvOptionStringLocked("d3d11-adapter", "NVIDIA");
@@ -1861,9 +2266,20 @@ private:
 
             rtxSuperResolution = nvidiaRtxSuperResolutionEnabled;
             rtxHdr = nvidiaRtxHdrEnabled;
-            appliedVideoFilter = rtxVideoFilter(false);
-            if (!appliedVideoFilter.empty()) {
-                setMpvOptionStringLocked("vf", appliedVideoFilter.c_str());
+            // The source size is unknown here, so VSR joins the chain at the
+            // first VIDEO_RECONFIG (updateRtxVideoFilter).
+            (void)refreshRtxTargetSize();
+            appliedVideoFilter = composedVideoFilter(rtxVideoFilter(false));
+            if (!appliedVideoFilter.empty() &&
+                api.setOptionString(mpv, "vf", appliedVideoFilter.c_str()) < 0 &&
+                frameGenerationEnabled) {
+                // A libmpv without vf_dlssfg (NUVIO_LIBMPV_PATH, an old build)
+                // rejects the whole chain: keep the RTX filters, drop FG.
+                disableFrameGenerationForLibmpv();
+                appliedVideoFilter = rtxVideoFilter(false);
+                if (!appliedVideoFilter.empty()) {
+                    setMpvOptionStringLocked("vf", appliedVideoFilter.c_str());
+                }
             }
             setMpvOptionStringLocked("target-colorspace-hint", "yes");
             if (decoderPriority == 0) {
@@ -1918,10 +2334,15 @@ private:
                 setMpvOptionStringLocked("demuxer-lavf-o", lavfOptions.c_str());
             }
 
+            configureThumbfastLocked(sourceUrl);
+
             int initResult = api.initialize(mpv);
             if (initResult < 0) {
                 throw std::runtime_error(std::string("mpv_initialize failed: ") + api.errorText(initResult));
             }
+            // vf_dlssfg reports at info level that it started, and at warn
+            // level why it turned itself off; both drive the controls' FG button.
+            // Info-level log messages are already requested right after mpv_create.
 
             audioErrorSeen = false;
             std::vector<const char *> loadCommand = {"loadfile", sourceUrl.c_str()};
@@ -2046,6 +2467,11 @@ private:
             controlsWebReady.store(true);
             flushPendingControlsJsonIfReady();
             syncControls();
+            pushFrameGenerationState();
+            return;
+        }
+        if (type == "setFrameGeneration") {
+            setFrameGeneration((int)std::llround(value));
             return;
         }
         if (type == "selectSubtitleTrack") {
@@ -2060,6 +2486,20 @@ private:
             }
             setPaused(!shouldPlay);
             sendPlayerEvent(type, value);
+            return;
+        }
+        if (type == "seekHover") {
+            // value = hovered seconds; x/y = thumbnail bottom-centre in physical
+            // pixels of the video window (the controls page already scaled them).
+            showThumbfastPreview(
+                value,
+                extractJsonNumber(messageJson, L"x", -1.0),
+                extractJsonNumber(messageJson, L"y", -1.0)
+            );
+            return;
+        }
+        if (type == "seekLeave") {
+            clearThumbfastPreview();
             return;
         }
         if (type == "dragWindow") {
@@ -2138,13 +2578,38 @@ private:
         }
     }
 
+    // VSR factor as "scale=N.NN", or empty when VSR is off, a size is unknown,
+    // or the source is already that big. VSR supersamples: it aims at twice the
+    // player's monitor and mpv scales the result down to the screen, which
+    // keeps edges and fine detail cleaner than upscaling to the screen exactly.
+    // The aim is capped at a 4K frame's pixel count so a 1440p or 4K monitor
+    // doesn't ask for 5K or 8K, but never drops below the monitor itself.
+    std::string rtxScaleOption() const {
+        if (!rtxSuperResolution) return "";
+        const int sw = rtxSourceWidth.load(), sh = rtxSourceHeight.load();
+        const int tw = rtxTargetWidth.load(), th = rtxTargetHeight.load();
+        if (sw <= 0 || sh <= 0 || tw <= 0 || th <= 0) return "";
+        constexpr double kMaxPixels = 3840.0 * 2160.0;
+        const double screenFit = std::min((double)tw / sw, (double)th / sh);
+        const double pixelCap = std::sqrt(kMaxPixels / ((double)sw * sh));
+        double scale = std::max(screenFit, std::min(2.0 * screenFit, pixelCap));
+        if (scale < 1.01) return "";
+        // VSR is tuned for up to 4x (1080p to 8K); mpv scales the rest.
+        int hundredths = (int)std::lround(std::min(scale, 4.0) * 100.0);
+        // Built by hand: the decimal point must not depend on the C locale.
+        std::string fraction = std::to_string(hundredths % 100);
+        if (fraction.size() < 2) fraction.insert(0, "0");
+        return "scale=" + std::to_string(hundredths / 100) + "." + fraction;
+    }
+
     std::string rtxVideoFilter(bool sourceIsSdr) const {
         const bool hdr = rtxHdr && sourceIsSdr;
-        if (rtxSuperResolution && hdr) {
-            return "d3d11vpp=scale=2:scaling-mode=nvidia:format=x2bgr10:nvidia-true-hdr,format=x2bgr10:transfer=pq:primaries=bt.2020";
+        const std::string scale = rtxScaleOption();
+        if (!scale.empty() && hdr) {
+            return "d3d11vpp=" + scale + ":scaling-mode=nvidia:format=x2bgr10:nvidia-true-hdr,format=x2bgr10:transfer=pq:primaries=bt.2020";
         }
-        if (rtxSuperResolution) {
-            return "d3d11vpp=scale=2:scaling-mode=nvidia";
+        if (!scale.empty()) {
+            return "d3d11vpp=" + scale + ":scaling-mode=nvidia";
         }
         if (hdr) {
             return "d3d11vpp=format=x2bgr10:nvidia-true-hdr,format=x2bgr10:transfer=pq:primaries=bt.2020";
@@ -2152,17 +2617,172 @@ private:
         return "";
     }
 
+    // Frame generation goes first: vf_dlssfg needs the decoder's d3d11va
+    // NV12/P010 frames, and d3d11vpp's RTX output is RGB.
+    std::string composedVideoFilter(const std::string &rtxFilter) {
+        int multiplier = 0;
+        {
+            std::lock_guard<std::mutex> lock(fgMutex);
+            multiplier = fgStatus == "failed" ? 0 : fgMultiplier;
+        }
+        if (multiplier <= 0) return rtxFilter;
+        // %<bytes>% quotes the paths, which hold ':' and '\'.
+        std::string bridge = toUtf8(frameGenerationBridgePath());
+        std::string runtimeDir = toUtf8(frameGenerationRuntimeDirectory());
+        std::string frameGeneration = "@nuviofg:dlssfg=multiplier=" + std::to_string(multiplier) +
+            ":bridge=%" + std::to_string(bridge.size()) + "%" + bridge +
+            ":runtime-dir=%" + std::to_string(runtimeDir.size()) + "%" + runtimeDir;
+        return rtxFilter.empty() ? frameGeneration : frameGeneration + "," + rtxFilter;
+    }
+
+    void applyVideoFilter() {
+        std::string rtxFilter = rtxVideoFilter(rtxSourceIsSdr.load());
+        std::string wanted = composedVideoFilter(rtxFilter);
+        bool rejected = false;
+        {
+            std::lock_guard<std::mutex> lock(mpvMutex);
+            if (!mpv || wanted == appliedVideoFilter) return;
+            rejected = mpvApi().setPropertyString(mpv, "vf", wanted.c_str()) < 0 && wanted != rtxFilter;
+            if (rejected) {
+                // See startMpv: this libmpv has no vf_dlssfg.
+                mpvApi().setPropertyString(mpv, "vf", rtxFilter.c_str());
+                wanted = rtxFilter;
+            }
+            appliedVideoFilter = wanted;
+        }
+        if (rejected) {
+            disableFrameGenerationForLibmpv();
+            pushFrameGenerationState();
+        }
+    }
+
+    // The loaded libmpv lacks vf_dlssfg: hide the button for this player.
+    void disableFrameGenerationForLibmpv() {
+        std::lock_guard<std::mutex> lock(fgMutex);
+        fgAvailable = false;
+        fgMultiplier = 0;
+        fgActive = 0;
+        fgStatus = "off";
+        fgReason = "this libmpv has no dlssfg filter";
+    }
+
     void updateRtxVideoFilter() {
-        if (!rtxHdr) return;
+        if (!rtxHdr && !rtxSuperResolution) return;
         std::string gamma = stringProperty("video-params/gamma", "");
-        if (gamma.empty()) return;
-        const bool sourceIsSdr = gamma != "pq" && gamma != "hlg";
-        std::string wanted = rtxVideoFilter(sourceIsSdr);
-        if (wanted == appliedVideoFilter) return;
+        if (!gamma.empty()) rtxSourceIsSdr.store(gamma != "pq" && gamma != "hlg");
+        // video-params is before the filters, so VSR's own output never feeds back.
+        long long width = int64Property("video-params/dw", 0);
+        long long height = int64Property("video-params/dh", 0);
+        long long rotate = int64Property("video-params/rotate", 0);
+        if (rotate % 180 == 90) std::swap(width, height);
+        if (width > 0 && height > 0) {
+            rtxSourceWidth.store((int)width);
+            rtxSourceHeight.store((int)height);
+        }
+        if (gamma.empty() && width <= 0) return;
+        applyVideoFilter();
+    }
+
+    // Re-reads the monitor the player is on. True when its size changed and VSR
+    // needs a new factor: the window moved to another monitor, went fullscreen
+    // on one, or the display mode changed. Runs on the native UI thread.
+    bool refreshRtxTargetSize() {
+        if (!rtxSuperResolution || !containerHwnd) return false;
+        HWND root = GetAncestor(containerHwnd, GA_ROOT);
+        int width = 0, height = 0;
+        if (!monitorModeSize(root ? root : containerHwnd, width, height)) return false;
+        if (rtxTargetWidth.load() == width && rtxTargetHeight.load() == height) return false;
+        rtxTargetWidth.store(width);
+        rtxTargetHeight.store(height);
+        return rtxSourceWidth.load() > 0;
+    }
+
+    // Moves rendering to D3D11 on the NVIDIA GPU with d3d11va decoding, which
+    // vf_dlssfg needs. Changing gpu-api or d3d11-adapter makes mpv recreate
+    // the VO, so each is only touched when it differs.
+    void ensureNvidiaPipeline() {
+        if (nvidiaPipeline) return;
+        nvidiaPipeline = true;
+        std::string context = stringProperty("current-gpu-context", "");
         std::lock_guard<std::mutex> lock(mpvMutex);
         if (!mpv) return;
-        mpvApi().setPropertyString(mpv, "vf", wanted.c_str());
-        appliedVideoFilter = wanted;
+        MpvApi &api = mpvApi();
+        if (decoderPriorityValue != 2) {
+            api.setPropertyString(mpv, "hwdec", "d3d11va");
+        }
+        if (!dxgiAdapterInfo().primaryIsNvidia) {
+            api.setPropertyString(mpv, "d3d11-adapter", "NVIDIA");
+        }
+        if (context.find("d3d11") == std::string::npos) {
+            api.setPropertyString(mpv, "gpu-api", "d3d11");
+        }
+    }
+
+    void setFrameGeneration(int requested) {
+        int multiplier = clampFrameGenerationMultiplier(requested);
+        {
+            std::lock_guard<std::mutex> lock(fgMutex);
+            if (!fgAvailable) multiplier = 0;
+            fgMultiplier = multiplier;
+            fgActive = 0;
+            fgStatus = multiplier > 0 ? "starting" : "off";
+            fgReason.clear();
+        }
+        gFrameGenerationPreference.store(multiplier);
+        if (multiplier > 0) ensureNvidiaPipeline();
+        applyVideoFilter();
+        pushFrameGenerationState();
+        sendPlayerEvent("frameGenerationChanged", multiplier);
+    }
+
+    void pushFrameGenerationState() {
+        std::ostringstream script;
+        {
+            std::lock_guard<std::mutex> lock(fgMutex);
+            script << "window.playerFrameGeneration&&window.playerFrameGeneration({available:"
+                   << (fgAvailable ? "true" : "false")
+                   << ",multiplier:" << fgMultiplier
+                   << ",active:" << fgActive
+                   << ",maxMultiplier:" << kMaxFrameGenerationMultiplier
+                   << ",status:\"" << fgStatus << "\""
+                   << ",reason:\"" << jsonEscape(fgReason) << "\"})";
+        }
+        executeScript(script.str());
+    }
+
+    void handleMpvLogMessage(const mpv_event_log_message &message) {
+        if (!message.text) return;
+        std::string text(message.text);
+        while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) text.pop_back();
+
+        static const std::string offTag = "frame generation off: ";
+        static const std::string onTag = "DLSS frame generation ";
+        size_t off = text.find(offTag);
+        if (off != std::string::npos) {
+            {
+                std::lock_guard<std::mutex> lock(fgMutex);
+                if (fgMultiplier == 0) return;
+                fgStatus = "failed";
+                fgActive = 0;
+                fgReason = text.substr(off + offTag.size());
+            }
+            // Drop the pass-through filter so the chain is back to normal.
+            applyVideoFilter();
+            pushFrameGenerationState();
+            return;
+        }
+        size_t on = text.find(onTag);
+        if (on != std::string::npos) {
+            int active = std::atoi(text.c_str() + on + onTag.size());
+            if (active < 2) return;
+            {
+                std::lock_guard<std::mutex> lock(fgMutex);
+                if (fgMultiplier == 0) return;
+                fgActive = active;
+                fgStatus = "on";
+            }
+            pushFrameGenerationState();
+        }
     }
 
     void drainMpvEvents() {
@@ -2195,6 +2815,7 @@ private:
                         }
                     }
                     sendPlayerLog(message->prefix, message->log_level, message->text);
+                    handleMpvLogMessage(*message);
                 }
             }
             if (event->event_id == MPV_EVENT_VIDEO_RECONFIG) {
@@ -2263,6 +2884,68 @@ private:
 
     void setMpvOptionStringLocked(const char *name, const char *value) {
         (void)mpvApi().setOptionString(mpv, name, value);
+    }
+
+    static bool isYouTubeMediaUrl(const std::string &url) {
+        return url.find(".googlevideo.com/") != std::string::npos ||
+            url.find(".youtube.com/") != std::string::npos;
+    }
+
+    // Seek-bar hover thumbnails. thumbfast.lua runs inside this libmpv and spawns
+    // the bundled standalone mpv.exe to decode frames, which it draws back into
+    // this player with overlay-add. Both files ship next to player_bridge.dll.
+    // NUVIO_THUMBFAST=0 turns the feature off. YouTube streams skip it: the thumbnailer
+    // would open YouTube's HLS master playlist a second time, which is slow to start.
+    void configureThumbfastLocked(const std::string &sourceUrl) {
+        thumbfastLoaded = false;
+        if (isYouTubeMediaUrl(sourceUrl)) return;
+        wchar_t toggle[8] = {};
+        DWORD toggleLength = GetEnvironmentVariableW(L"NUVIO_THUMBFAST", toggle, (DWORD)(sizeof(toggle) / sizeof(toggle[0])));
+        if (toggleLength > 0 && toggleLength < 8 && wcscmp(toggle, L"0") == 0) return;
+
+        std::wstring directory = moduleDirectory();
+        if (directory.empty()) return;
+        std::wstring script = directory + L"\\thumbfast.lua";
+        std::wstring thumbnailer = directory + L"\\mpv.exe";
+        if (GetFileAttributesW(script.c_str()) == INVALID_FILE_ATTRIBUTES ||
+            GetFileAttributesW(thumbnailer.c_str()) == INVALID_FILE_ATTRIBUTES) {
+            return;
+        }
+
+        std::string scriptPath = toUtf8(script);
+        std::string thumbnailerPath = toUtf8(thumbnailer);
+        // config=no means thumbfast.conf is never read, so its settings go in as
+        // script-opts. %len% quoting keeps commas or '=' in the path intact.
+        std::string scriptOpts =
+            "thumbfast-mpv_path=%" + std::to_string(thumbnailerPath.size()) + "%" + thumbnailerPath +
+            ",thumbfast-network=yes"
+            ",thumbfast-hwdec=no"
+            ",thumbfast-max_width=160"
+            ",thumbfast-max_height=90";
+        if (mpvApi().setOptionString(mpv, "scripts", scriptPath.c_str()) < 0) return;
+        setMpvOptionStringLocked("script-opts", scriptOpts.c_str());
+        thumbfastLoaded = true;
+    }
+
+    void showThumbfastPreview(double seconds, double x, double y) {
+        if (!thumbfastLoaded || !(seconds >= 0.0) || x < 0.0 || y < 0.0) return;
+        std::string time = std::to_string(seconds);
+        std::string anchorX = std::to_string(std::llround(x));
+        std::string anchorY = std::to_string(std::llround(y));
+        const char *command[] = {
+            "script-message-to", "thumbfast", "thumb", time.c_str(), anchorX.c_str(), anchorY.c_str(), nullptr
+        };
+        std::lock_guard<std::mutex> lock(mpvMutex);
+        if (!mpv) return;
+        mpvApi().command(mpv, command);
+    }
+
+    void clearThumbfastPreview() {
+        if (!thumbfastLoaded) return;
+        const char *command[] = {"script-message-to", "thumbfast", "clear", nullptr};
+        std::lock_guard<std::mutex> lock(mpvMutex);
+        if (!mpv) return;
+        mpvApi().command(mpv, command);
     }
 
     double doubleProperty(const char *name, double fallback) {
@@ -2663,6 +3346,17 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_create(
     return registerPlayer(player);
 }
 
+// Frame generation multiplier (0 = off, 2..4) that players created from now on start with.
+extern "C" JNIEXPORT void JNICALL
+Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setFrameGenerationPreference(JNIEnv *, jobject, jint multiplier) {
+    gFrameGenerationPreference.store(clampFrameGenerationMultiplier((int)multiplier));
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_frameGenerationAvailable(JNIEnv *, jobject) {
+    return frameGenerationAvailable() ? JNI_TRUE : JNI_FALSE;
+}
+
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_warmupWebView2(JNIEnv *env, jobject, jstring controlsPageUrl) {
     std::string controlsPageUrlText = jstringToUtf8(env, controlsPageUrl);
@@ -2702,6 +3396,33 @@ extern "C" JNIEXPORT void JNICALL
 Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_requestFocus(JNIEnv *, jobject, jlong handle) {
     auto player = playerFromHandle(handle);
     if (player) player->requestFocus();
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_updateMediaSession(JNIEnv *, jobject, jlong handle, jboolean enabled, jboolean playing) {
+    auto player = playerFromHandle(handle);
+    if (player) player->updateMediaSession(enabled == JNI_TRUE, playing == JNI_TRUE);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setNowPlayingMetadata(
+    JNIEnv *env,
+    jobject,
+    jlong handle,
+    jstring title,
+    jstring subtitle,
+    jstring artworkUrl
+) {
+    auto player = playerFromHandle(handle);
+    if (!player) return;
+    player->setNowPlayingMetadata(jstringToUtf8(env, title), jstringToUtf8(env, subtitle), jstringToUtf8(env, artworkUrl));
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_executeScript(JNIEnv *env, jobject, jlong handle, jstring script) {
+    auto player = playerFromHandle(handle);
+    std::string scriptText = jstringToUtf8(env, script);
+    if (player) player->executeScript(scriptText);
 }
 
 extern "C" JNIEXPORT void JNICALL

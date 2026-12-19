@@ -38,6 +38,15 @@ enum class ContinueWatchingClickAction {
     DETAILS_FOR_UPCOMING,
 }
 
+/** Which shows TV Evening picks first. */
+@Serializable
+enum class TvEveningOrder {
+    MIX,
+    RECENTLY_WATCHED,
+    NEW_RELEASES,
+    RANDOM,
+}
+
 @Serializable
 data class WatchProgressEntry(
     val contentType: String,
@@ -254,6 +263,7 @@ data class ContinueWatchingPreferencesUiState(
     val showResumePromptOnLaunch: Boolean = true,
     val sortMode: ContinueWatchingSortMode = ContinueWatchingSortMode.DEFAULT,
     val clickAction: ContinueWatchingClickAction = ContinueWatchingClickAction.STREAM,
+    val tvEveningOrder: TvEveningOrder = TvEveningOrder.MIX,
 )
 
 internal fun nextUpDismissKey(

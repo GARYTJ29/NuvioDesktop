@@ -1,5 +1,6 @@
 package com.nuvio.app.features.streams
 
+import com.nuvio.app.features.trailer.TrailerPlaybackSource
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -99,6 +100,97 @@ class YouTubeStreamResolverTest {
         assertSame(torrent, resolver.resolve(torrent))
         assertSame(plain, resolver.resolve(plain))
         assertEquals(0, calls)
+    }
+
+    @Test
+    fun `embedded player mode gives the watch url without extracting`() = runTest {
+        val requested = mutableListOf<String>()
+        val resolver = YouTubeStreamResolver(inAppPlaybackEnabled = true, playInEmbeddedPlayer = true) { url ->
+            requested += url
+            manifestUrl
+        }
+        val stream = ytIdStream()
+
+        val resolved = resolver.resolve(stream)
+
+        assertEquals(stream.copy(url = watchUrl), resolved)
+        assertTrue(requested.isEmpty())
+    }
+
+    @Test
+    fun `extracting a player url applies the player url mapping`() = runTest {
+        val resolver = YouTubeStreamResolver(
+            inAppPlaybackEnabled = true,
+            playInEmbeddedPlayer = true,
+            toPlayerUrl = { "edl:$it" },
+        ) { manifestUrl }
+
+        assertEquals("edl:$manifestUrl", resolver.extractPlayerUrl(watchUrl))
+    }
+
+    @Test
+    fun `video id is read from youtube urls only`() {
+        listOf(
+            watchUrl,
+            "https://youtube.com/watch?feature=share&v=$videoId&t=10",
+            "https://m.youtube.com/watch?v=$videoId",
+            "https://youtu.be/$videoId?t=5",
+            "https://www.youtube.com/embed/$videoId",
+            "https://www.youtube.com/shorts/$videoId",
+        ).forEach { url -> assertEquals(videoId, YouTubeStreamResolver.videoIdFromUrl(url), url) }
+        listOf(
+            manifestUrl,
+            "https://www.youtube.com/watch?v=short",
+            "https://example.com/watch?v=$videoId",
+            "https://www.youtube.com/channel/UC1234567890",
+        ).forEach { url -> assertNull(YouTubeStreamResolver.videoIdFromUrl(url), url) }
+    }
+
+    @Test
+    fun `built-in player choice plays the trailer source`() = runTest {
+        var source: TrailerPlaybackSource? = TrailerPlaybackSource("https://v.test/a", "https://a.test/b")
+        val requested = mutableListOf<String>()
+        val resolver = YouTubeStreamResolver(
+            inAppPlaybackEnabled = true,
+            playInEmbeddedPlayer = true,
+            extractTrailerSource = { url ->
+                requested += url
+                source
+            },
+        ) { manifestUrl }
+        val stream = ytIdStream().copy(youTubePlayer = YouTubePlayerChoice.BUILT_IN)
+
+        assertEquals(
+            "edl://!no_clip;!no_chapters;%16%https://v.test/a;" +
+                "!new_stream;!no_clip;!no_chapters;%16%https://a.test/b",
+            resolver.resolve(stream)?.url,
+        )
+        assertEquals(listOf(watchUrl), requested)
+
+        source = TrailerPlaybackSource(manifestUrl)
+        assertEquals(manifestUrl, resolver.resolve(stream)?.url)
+
+        source = null
+        assertNull(resolver.resolve(stream))
+    }
+
+    @Test
+    fun `a YouTube-only stream is listed once per player`() {
+        val stream = ytIdStream()
+        val external = ytIdStream().copy(externalUrl = "https://example.com/watch")
+
+        val split = listOf(stream, external).splitByYouTubePlayer(enabled = true)
+
+        assertEquals(
+            listOf("YouTube - Embedded player", "YouTube - Built-in player", "YouTube"),
+            split.map { it.name },
+        )
+        assertEquals(
+            listOf(YouTubePlayerChoice.EMBEDDED, YouTubePlayerChoice.BUILT_IN, null),
+            split.map { it.youTubePlayer },
+        )
+        assertEquals(split, split.splitByYouTubePlayer(enabled = true))
+        assertEquals(listOf(stream), listOf(stream).splitByYouTubePlayer(enabled = false))
     }
 
     private fun ytIdStream(ytId: String? = videoId): StreamItem = StreamItem(

@@ -4,6 +4,7 @@ import co.touchlab.kermit.Logger
 import com.nuvio.app.core.storage.DesktopCache
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.concurrent.thread
 
 internal interface NativePlayerEventSink {
     fun onPlayerEvent(type: String, value: Double)
@@ -72,8 +73,21 @@ internal object NativePlayerBridge {
     external fun dispose(handle: Long)
     external fun updateControls(handle: Long, controlsJson: String)
 
-    /** macOS only: title, episode line, and poster for the system now-playing widget (Control Center). */
+    /** Windows only: runs [script] in the controls page (gamepad presses). */
+    external fun executeScript(handle: Long, script: String)
+
+    /**
+     * macOS and Windows: title, episode line, and poster for the system now-playing widget
+     * (Control Center on macOS, the media flyout on Windows).
+     */
     external fun setNowPlayingMetadata(handle: Long, title: String, subtitle: String, artworkUrl: String)
+
+    /**
+     * Windows only: [enabled] opens or closes the system media session, so media keys and headphone
+     * buttons reach the player or are left to other apps. [playing] is shown in the session; Windows
+     * reads it to turn a play/pause key or headset tap into Play or Pause.
+     */
+    external fun updateMediaSession(handle: Long, enabled: Boolean, playing: Boolean)
     external fun requestFocus(handle: Long)
     external fun beginWindowDrag(handle: Long)
     external fun setWindowResizable(windowHwnd: Long, enabled: Boolean)
@@ -151,6 +165,12 @@ internal object NativePlayerBridge {
     external fun shutdownWebView2Warmup()
     external fun setWindowsDisplaySleepInhibited(inhibited: Boolean): Boolean
 
+    /** Windows only: DLSS frame generation multiplier (0 = off, 2..4) the next player starts with. */
+    external fun setFrameGenerationPreference(multiplier: Int)
+
+    /** Windows only: true when the frame generation files ship with the app and an NVIDIA GPU is present. */
+    external fun frameGenerationAvailable(): Boolean
+
     val controlsPageUrl: String get() = controlsPageAssets.url
     private val controlsPageAssets: ControlsPageAssets by lazy { exportControlsPageAssets() }
 
@@ -222,6 +242,12 @@ internal object NativePlayerBridge {
         loadNativeRuntimeDependencies(platform, directory)
         System.load(directory.resolve(libraryName).absolutePath)
         nativeLibraryDirectory = directory
+        if (platform == DesktopHostOs.WINDOWS) {
+            thread(name = "nuvio-player-cache-cleanup", isDaemon = true) {
+                runCatching { DesktopCache.pruneOldVersions(directory.toPath(), libraryName) }
+                    .onFailure { error -> log.w(error) { "could not clean up old player copies" } }
+            }
+        }
     }
 
     private fun findPackagedApplicationLibrary(platformDir: String, libraryName: String): File? {
@@ -328,6 +354,7 @@ internal object NativePlayerBridge {
             "party.css" to readResourceBytes("/player-ui/party.css"),
             "party.js" to readResourceBytes("/player-ui/party.js"),
             "loading-indicator.js" to readResourceBytes("/player-ui/loading-indicator.js"),
+            "gamepad.js" to readResourceBytes("/player-ui/gamepad.js"),
             "fonts/jetbrains_sans_regular.ttf" to readResourceBytes(
                 "/composeResources/nuvio.composeapp.generated.resources/font/jetbrains_sans_regular.ttf",
             ),

@@ -190,6 +190,10 @@ import com.nuvio.app.features.watchprogress.WatchProgressEntry
 import com.nuvio.app.features.watchprogress.WatchProgressClock
 import com.nuvio.app.features.watchprogress.WatchProgressRepository
 import com.nuvio.app.features.watchprogress.buildPlaybackVideoId
+import com.nuvio.app.features.playlist.PlaylistPicker
+import com.nuvio.app.features.playlist.PlaylistTarget
+import com.nuvio.app.features.playlist.playlistAction
+import com.nuvio.app.features.playlist.toPlaylistEntry
 import com.nuvio.app.features.watchprogress.ContinueWatchingPreferencesRepository
 import com.nuvio.app.features.watching.application.WatchingActions
 import com.nuvio.app.features.watching.application.WatchingState
@@ -315,6 +319,7 @@ fun MetaDetailsScreen(
     var commentsError by remember(type, id) { mutableStateOf<String?>(null) }
     var selectedComment by remember(type, id) { mutableStateOf<TraktCommentReview?>(null) }
     val detailsScope = rememberCoroutineScope()
+    var playlistTarget by remember(type, id) { mutableStateOf<PlaylistTarget?>(null) }
     var showLibraryListPicker by remember(type, id) { mutableStateOf(false) }
     var pickerTabs by remember(type, id) { mutableStateOf<List<TrackingLibraryTab>>(emptyList()) }
     var pickerMembership by remember(type, id) { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
@@ -1843,6 +1848,9 @@ fun MetaDetailsScreen(
                                     onEpisodeManualPlayClick(selectedEpisode)
                                 },
                                 ratingMedia = remember(meta, selectedEpisode) { meta.ratingReference(selectedEpisode) },
+                                onAddToPlaylist = {
+                                    playlistTarget = PlaylistTarget.Title(meta.toPlaylistEntry(selectedEpisode))
+                                },
                             )
                         }
 
@@ -2172,6 +2180,12 @@ fun MetaDetailsScreen(
                             },
                         ),
                     )
+                    add(
+                        playlistAction(
+                            target = PlaylistTarget.Title(meta.toPlaylistEntry(selectedEpisode)),
+                            onAdd = { playlistTarget = it },
+                        ),
+                    )
                     if (onPlayManually != null && StreamAutoPlayPolicy.isEffectivelyEnabled(playerSettingsUiState)) {
                         add(
                             PosterZoomOverlayAction(
@@ -2215,6 +2229,8 @@ fun MetaDetailsScreen(
                 },
             )
         }
+
+        PlaylistPicker(target = playlistTarget, onDismiss = { playlistTarget = null })
 
         val ratedEpisode = episodeToRate
         if (meta != null && ratedEpisode != null) {

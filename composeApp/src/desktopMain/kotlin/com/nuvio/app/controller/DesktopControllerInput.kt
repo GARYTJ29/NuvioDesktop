@@ -85,6 +85,7 @@ internal object DesktopControllerInput {
         worker?.interrupt()
         worker = null
         started.set(false)
+        ControllerManager.updateConnectedCount(0)
     }
 
     // ------------------------------------------------------------------ shared state machine
@@ -421,6 +422,7 @@ internal object DesktopControllerInput {
                 input.reset()
                 ControllerManager.updateConnectedCount(1)
                 log.i { "controller connected (xinput $connectedIndex)" }
+                ControllerManager.updateConnectedCount(1)
             }
 
             val rc = runCatching { xinput.XInputGetState(connectedIndex, state) }
@@ -801,6 +803,7 @@ internal object DesktopControllerInput {
                         controllers.remove(instanceId)
                         padStates.remove(instanceId)?.releaseAll()
                         log.i { "controller disconnected (instance $instanceId)" }
+                        ControllerManager.updateConnectedCount(controllers.size)
                     }
                     if (controllers.isEmpty()) analog.stop()
                     ControllerManager.updateConnectedCount(controllers.size)
@@ -824,6 +827,7 @@ internal object DesktopControllerInput {
                         padStates[key] = PadState()
                         val name = runCatching { sdl.SDL_GameControllerName(opened) }.getOrNull()
                         log.i { "controller connected (instance $key): ${name ?: "unknown"}" }
+                        ControllerManager.updateConnectedCount(controllers.size)
                     }
                 }
 

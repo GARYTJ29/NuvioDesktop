@@ -19,6 +19,8 @@ data class StreamLaunch(
     val resumeProgressFraction: Float? = null,
     val manualSelection: Boolean = false,
     val startFromBeginning: Boolean = false,
+    /** Picks a source by itself whatever the auto-play setting; set for TV Evening. */
+    val forceAutoPlay: Boolean = false,
 )
 
 object StreamLaunchStore {

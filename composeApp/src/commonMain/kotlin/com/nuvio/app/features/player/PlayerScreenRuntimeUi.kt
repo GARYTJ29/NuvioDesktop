@@ -60,6 +60,8 @@ import com.nuvio.app.features.servers.ServerStreams
 import com.nuvio.app.features.streams.streamAddonInstanceId
 import com.nuvio.app.features.usenet.UsenetPlayback
 import com.nuvio.app.isIos
+import com.nuvio.app.features.player.skip.displayTitle
+import com.nuvio.app.features.player.skip.headerLabel
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -261,7 +263,7 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
     }
     val nativeSkipAction = nativeSkipInterval?.internalSkipAction(skipIntervals, playbackSnapshot.durationMs)
     val nextEpisodeForControls = nextEpisodeInfo.takeIf { 
-        isSeries && (showNextEpisodeCard || nextEpisodeAutoPlaySearching || nextEpisodeAutoPlayCountdown != null ||
+        (isSeries || args.tvEvening != null) && (showNextEpisodeCard || nextEpisodeAutoPlaySearching || nextEpisodeAutoPlayCountdown != null ||
             stillWatchingCountdown != null)
     }
     val nextEpisodeStatus = when {
@@ -549,16 +551,9 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
         nextEpisodeHeaderLabel = if (stillWatchingCountdown != null) {
             stringResource(Res.string.player_still_watching_title)
         } else {
-            stringResource(Res.string.player_next_episode)
+            nextEpisodeForControls?.headerLabel() ?: stringResource(Res.string.player_next_episode)
         },
-        nextEpisodeTitle = nextEpisodeForControls?.let {
-            stringResource(
-                Res.string.compose_player_episode_title_format,
-                it.season,
-                it.episode,
-                it.title,
-            )
-        }.orEmpty(),
+        nextEpisodeTitle = nextEpisodeForControls?.displayTitle().orEmpty(),
         nextEpisodeThumbnail = nextEpisodeForControls?.thumbnail.orEmpty(),
         nextEpisodeThumbnailBlurred = metaScreenSettingsUiState.blurUnwatchedEpisodes && nextEpisodeInfo?.isWatched == false,
         nextEpisodeStatus = nextEpisodeStatus,
@@ -2115,7 +2110,7 @@ private fun BoxScope.RenderPlaybackOverlays(
             onDismissSkipInterval = { skipIntervalDismissed = true },
             sliderEdgePadding = sliderEdgePadding,
             overlayBottomPadding = overlayBottomPadding,
-            isSeries = isSeries && !isDesktop,
+            isSeries = (isSeries || args.tvEvening != null) && !isDesktop,
             nextEpisodeInfo = nextEpisodeInfo,
             showNextEpisodeCard = showNextEpisodeCard && !isDesktop,
             nextEpisodeAutoPlaySearching = nextEpisodeAutoPlaySearching,

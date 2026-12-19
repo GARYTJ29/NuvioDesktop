@@ -15,7 +15,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import com.nuvio.app.core.input.collectIsPointerHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -137,7 +137,7 @@ internal fun HomePosterHoverPreview(
     }
 
     val resolvedAnchor = anchorInteractionSource ?: remember { MutableInteractionSource() }
-    val anchorHovered by resolvedAnchor.collectIsHoveredAsState()
+    val anchorHovered by resolvedAnchor.collectIsPointerHoveredAsState()
     val navigating = rememberIsControllerNavigationActive()
     var popupMounted by remember(item.type, item.id, navigating) { mutableStateOf(false) }
     var previewDismissedByScroll by remember(item.type, item.id) { mutableStateOf(false) }
@@ -202,7 +202,7 @@ private fun HomePosterHoverPreviewActiveHost(
     onLongClick: (() -> Unit)?,
 ) {
     val previewInteractionSource = remember { MutableInteractionSource() }
-    val previewHovered by previewInteractionSource.collectIsHoveredAsState()
+    val previewHovered by previewInteractionSource.collectIsPointerHoveredAsState()
     var previewVisible by remember(item.type, item.id) { mutableStateOf(false) }
     var trailerRequestId by remember(item.type, item.id) { mutableIntStateOf(0) }
     var trailerResolutionPending by remember(item.type, item.id) { mutableStateOf(false) }

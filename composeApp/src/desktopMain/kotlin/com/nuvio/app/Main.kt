@@ -26,9 +26,12 @@ import com.nuvio.app.core.diagnostics.SentryInitializer
 import com.nuvio.app.core.storage.DesktopJnaBootstrap
 import com.nuvio.app.core.ui.NuvioTheme
 import com.nuvio.app.core.ui.ProvideDesktopWindowInsets
+import com.nuvio.app.core.ui.find.FindInPageHost
 import com.nuvio.app.core.ui.platformTouchScroll
 import com.nuvio.app.features.discordrpc.DiscordPresenceManager
+import com.nuvio.app.features.gamepad.GamepadHost
 import com.nuvio.app.features.p2p.P2pStreamingEngine
+import com.nuvio.app.features.power.PowerHost
 import com.nuvio.app.features.plugins.configureDesktopQuickJsLibrary
 import com.nuvio.app.features.player.PlatformPlayerSurface
 import com.nuvio.app.features.player.desktop.DesktopAppFullscreenController
@@ -210,6 +213,10 @@ fun main(args: Array<String>) {
                 }
             }
 
+            // Power menu (Ctrl+Q / LB+X), sleep timer and idle check; Quit goes
+            // through the same orderly exit as closing the window.
+            PowerHost(window, onQuit = closeApplication)
+
             if (smokePlayerUrl == null) {
                 ClickableHandCursor(window)
                 Box(
@@ -225,9 +232,13 @@ fun main(args: Array<String>) {
                             LocalLaunchIcon provides appIconState.selected,
                             LocalAppIconPreview provides ::windowsIconPreview,
                         ) {
-                            MiddleClickAutoscroll { App() }
+                            GamepadHost(window) {
+                                MiddleClickAutoscroll { App() }
+                            }
                         }
                     }
+                    // Ctrl+F find in page, drawn above the app.
+                    FindInPageHost(window)
                 }
             } else {
                 // The player surface reads LocalNuvioPlatformDensity, which only

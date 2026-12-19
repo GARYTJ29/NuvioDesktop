@@ -21,6 +21,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -37,6 +38,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.max
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.ui.focus.onFocusChanged
+import com.nuvio.app.controller.ControllerFocusEngine
+import com.nuvio.app.core.input.AppNavigationBridge
 import com.nuvio.app.core.ui.LocalNuvioBottomNavigationOverlayPadding
 import com.nuvio.app.core.ui.LocalNuvioNavBarScrollState
 import com.nuvio.app.core.ui.LocalVerticalBarWidth
@@ -344,11 +348,20 @@ private fun DesktopHoverSidebarHost(
     val sidebarHoverSource = remember { MutableInteractionSource() }
     val isSidebarHovered by sidebarHoverSource.collectIsHoveredAsState()
     var isProfileStackVisible by remember { mutableStateOf(false) }
+    // With a controller or arrow keys, the sidebar opens while focus is in it
+    // and closes when focus moves out to the content, whatever the pointer
+    // rests on. The spatial engine reports its own focus; sidebarHasFocus
+    // covers Compose focus on screens the engine does not drive.
+    var sidebarHasFocus by remember { mutableStateOf(false) }
+    val directionalInputActive by AppNavigationBridge.isDirectionalInputActive.collectAsState()
+    val engineSidebarFocused by ControllerFocusEngine.isNavigationZoneExpanded.collectAsState()
 
     val isSidebarExpanded = when (navBarStyleSetting) {
         NavBarStyle.EXPANDED -> true
         NavBarStyle.COMPACT -> isProfileStackVisible
-        else -> isSidebarHovered || isProfileStackVisible
+        // ADAPTIVE
+        else -> isProfileStackVisible ||
+            (if (directionalInputActive) engineSidebarFocused || sidebarHasFocus else isSidebarHovered)
     }
 
     val expansion by animateFloatAsState(
@@ -372,6 +385,6 @@ private fun DesktopHoverSidebarHost(
         hoverSource = sidebarHoverSource,
         profileStackVisible = isProfileStackVisible,
         onProfileStackVisibleChange = { isProfileStackVisible = it },
-        modifier = modifier,
+        modifier = modifier.onFocusChanged { sidebarHasFocus = it.hasFocus },
     )
 }

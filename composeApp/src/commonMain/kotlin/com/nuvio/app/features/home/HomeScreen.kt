@@ -47,7 +47,10 @@ import com.nuvio.app.features.addons.ManagedAddon
 import com.nuvio.app.features.addons.enabledAddons
 import com.nuvio.app.features.servers.ServerRepository
 import com.nuvio.app.features.addons.firstEnabledManifestError
+import com.nuvio.app.core.time.parseEpisodeReleaseEpochMs
+import com.nuvio.app.features.calendar.CalendarNewRelease
 import com.nuvio.app.features.calendar.CalendarRepository
+import com.nuvio.app.features.calendar.validSiblingIds
 import com.nuvio.app.features.cloud.CloudLibraryContentType
 import com.nuvio.app.features.cloud.CloudLibraryRepository
 import com.nuvio.app.features.cloud.CloudLibraryUiState
@@ -70,6 +73,10 @@ import com.nuvio.app.features.home.components.HomeSkeletonRow
 import com.nuvio.app.features.home.components.ContinueWatchingLayout
 import com.nuvio.app.features.tracking.TrackingSettingsRepository
 import com.nuvio.app.features.tracking.WatchProgressSource
+import com.nuvio.app.features.playlist.PlaylistRepository
+import com.nuvio.app.features.tvevening.TvEveningPlan
+import com.nuvio.app.features.tvevening.TvEveningSection
+import com.nuvio.app.features.tvevening.tvEveningCandidates
 import com.nuvio.app.features.watched.WatchedItem
 import com.nuvio.app.features.watched.WatchedRepository
 import com.nuvio.app.features.watched.WatchedUiState
@@ -146,6 +153,8 @@ fun HomeScreen(
     onPosterLongClick: ((MetaPreview) -> Unit)? = null,
     onContinueWatchingClick: ((ContinueWatchingItem) -> Unit)? = null,
     onContinueWatchingLongPress: ((ContinueWatchingItem) -> Unit)? = null,
+    onStartTvEvening: (TvEveningPlan) -> Unit = {},
+    onPlayPlaylist: (playlistId: Int, startKey: String) -> Unit = { _, _ -> },
     continueWatchingDisintegrationRequest: DisintegrationRequest<String>? = null,
     onFolderClick: ((collectionId: String, folderId: String) -> Unit)? = null,
     onInitialContentRendered: (() -> Unit)? = null,
@@ -177,6 +186,7 @@ fun HomeScreen(
     val homeListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
     val continueWatchingListState = rememberLazyListState()
     val upcomingListState = rememberLazyListState()
+    val tvEveningListState = rememberLazyListState()
     ScreenActivityEffect(homeListState, continueWatchingListState, upcomingListState) { active ->
         if (!active) {
             homeListState.stopScroll(MutatePriority.PreventUserInput)
@@ -565,6 +575,12 @@ fun HomeScreen(
         delay(PREMIERE_REFRESH_DELAY_MS)
         CalendarRepository.premiereRefreshIds.collect { ids -> CalendarRepository.refresh(ids) }
     }
+    ScreenActivityEffect(activeProfileId, continueWatchingPreferences.isVisible) { active ->
+        if (!active || !continueWatchingPreferences.isVisible) return@ScreenActivityEffect
+        delay(PREMIERE_REFRESH_DELAY_MS)
+        CalendarRepository.refreshDueTargets()
+    }
+    val newReleases by CalendarRepository.newReleases.collectAsStateWithLifecycle(initialValue = emptyList())
 
     val cwPosterPattern by remember {
         val repo = com.nuvio.app.core.poster.CustomPosterUrlRepository
@@ -596,6 +612,26 @@ fun HomeScreen(
             items.withCustomPosterUrls(cwPosterPattern)
         }
     }
+    val tvEveningCandidates = remember(
+        allContinueWatchingItems,
+        visibleContinueWatchingEntries,
+        latestCompletedAtBySeries,
+    ) {
+        val lastWatchedAt = latestCompletedAtBySeries.toMutableMap()
+        visibleContinueWatchingEntries.forEach { entry ->
+            lastWatchedAt[entry.parentMetaId] =
+                maxOf(entry.lastUpdatedEpochMs, lastWatchedAt[entry.parentMetaId] ?: Long.MIN_VALUE)
+        }
+        tvEveningCandidates(allContinueWatchingItems, lastWatchedAt, WatchProgressClock.nowEpochMs())
+    }
+    val playlists by remember(activeProfileId) {
+        PlaylistRepository.ensureLoaded()
+        PlaylistRepository.playlists
+    }.collectAsStateWithLifecycle()
+    // Playlists are the user's own, so they stay when Continue Watching is turned off.
+    val rowCandidates = if (continueWatchingPreferences.isVisible) tvEveningCandidates else emptyList()
+    val rowReleases = if (continueWatchingPreferences.isVisible) newReleases else emptyList()
+    val hasTvEveningRow = rowCandidates.isNotEmpty() || rowReleases.isNotEmpty() || playlists.isNotEmpty()
     val shuffleCandidates = remember(completedSeriesCandidates, continueWatchingPreferences.dismissedNextUpKeys) {
         completedSeriesCandidates.filter { candidate ->
             nextUpDismissKey(candidate.content.id, candidate.seasonNumber, candidate.episodeNumber) !in
@@ -1106,6 +1142,40 @@ fun HomeScreen(
         } else {
             null
         }
+        val tvEveningRow: LazyListScope.() -> Unit = {
+            if (hasTvEveningRow) {
+                item(key = HOME_TV_EVENING_SECTION_KEY, contentType = "tv_evening") {
+                    TvEveningSection(
+                        candidates = rowCandidates,
+                        playlists = playlists,
+                        releases = rowReleases,
+                        sectionPadding = homeSectionPadding,
+                        layout = continueWatchingLayout,
+                        listState = tvEveningListState,
+                        modifier = Modifier.padding(bottom = 12.dp),
+                        releaseRank = { item ->
+                            val ids = WatchProgressRepository.showIdSiblings().validSiblingIds(item.parentMetaId)
+                            newReleases.indexOfFirst { it.contentId in ids }.takeIf { it >= 0 }
+                        },
+                        onStartEvening = onStartTvEvening,
+                        onPlayPlaylist = onPlayPlaylist,
+                        onReleaseClick = { release ->
+                            // Plays from where the user is in the show; a show not started opens its details.
+                            val ids = WatchProgressRepository.showIdSiblings().validSiblingIds(release.contentId)
+                            val nextItem = allContinueWatchingItems.firstOrNull { item ->
+                                item.parentMetaId in ids && item.isPlayableNow(WatchProgressClock.nowEpochMs())
+                            }
+                            if (nextItem != null && onContinueWatchingClick != null) {
+                                onContinueWatchingClick(nextItem)
+                            } else {
+                                onPosterClick?.invoke(release.toMetaPreview())
+                            }
+                        },
+                        onReleaseLongClick = { release -> onPosterLongClick?.invoke(release.toMetaPreview()) },
+                    )
+                }
+            }
+        }
         NuvioScreen(
             modifier = Modifier
                 .fillMaxSize()
@@ -1170,6 +1240,7 @@ fun HomeScreen(
                         onItemClick = onContinueWatchingClick,
                         onItemLongPress = onContinueWatchingLongPress,
                         disintegrationRequest = continueWatchingDisintegrationRequest,
+                        belowContinueWatching = tvEveningRow,
                     )
                     items(
                         count = 3,
@@ -1195,6 +1266,7 @@ fun HomeScreen(
                         onItemClick = onContinueWatchingClick,
                         onItemLongPress = onContinueWatchingLongPress,
                         disintegrationRequest = continueWatchingDisintegrationRequest,
+                        belowContinueWatching = tvEveningRow,
                     )
                     item(key = "home_empty", contentType = "empty") {
                         when {
@@ -1240,7 +1312,7 @@ fun HomeScreen(
                 }
 
                 homeUiState.sections.isEmpty() && homeUiState.heroItems.isEmpty() &&
-                    (!continueWatchingPreferences.isVisible || !hasContinueWatchingRows) &&
+                    (!continueWatchingPreferences.isVisible || !hasContinueWatchingRows) && !hasTvEveningRow &&
                     !hasRenderableCollectionRows -> {
                     item(key = "home_empty", contentType = "empty") {
                         val loadFailed = !homeUiState.errorMessage.isNullOrBlank()
@@ -1296,6 +1368,7 @@ fun HomeScreen(
                         onItemClick = onContinueWatchingClick,
                         onItemLongPress = onContinueWatchingLongPress,
                         disintegrationRequest = continueWatchingDisintegrationRequest,
+                        belowContinueWatching = tvEveningRow,
                     )
 
                     keyedEnabledHomeItems.forEach { keyedSettingsItem ->
@@ -1371,8 +1444,12 @@ private fun LazyListScope.homeContinueWatchingSections(
     onItemClick: ((ContinueWatchingItem) -> Unit)?,
     onItemLongPress: ((ContinueWatchingItem) -> Unit)?,
     disintegrationRequest: DisintegrationRequest<String>?,
+    belowContinueWatching: LazyListScope.() -> Unit,
 ) {
-    if (!preferences.isVisible) return
+    if (!preferences.isVisible) {
+        belowContinueWatching()
+        return
+    }
 
     if (continueWatchingItems.isNotEmpty()) {
         item(key = HOME_CONTINUE_WATCHING_SECTION_KEY, contentType = "continue_watching") {
@@ -1392,6 +1469,8 @@ private fun LazyListScope.homeContinueWatchingSections(
             )
         }
     }
+
+    belowContinueWatching()
 
     if (upcomingItems.isNotEmpty()) {
         item(key = HOME_UPCOMING_SECTION_KEY, contentType = "continue_watching") {
@@ -1417,6 +1496,19 @@ private fun LazyListScope.homeContinueWatchingSections(
 private const val HOME_CATALOG_PREVIEW_LIMIT = 18
 private const val HOME_CONTINUE_WATCHING_SECTION_KEY = "home_continue_watching"
 private const val HOME_UPCOMING_SECTION_KEY = "home_upcoming"
+private const val HOME_TV_EVENING_SECTION_KEY = "home_tv_evening"
+
+private fun ContinueWatchingItem.isPlayableNow(nowMs: Long): Boolean =
+    !isNextUp || parseEpisodeReleaseEpochMs(released)?.let { it <= nowMs } == true
+
+private fun CalendarNewRelease.toMetaPreview(): MetaPreview = MetaPreview(
+    id = contentId,
+    type = contentType,
+    name = name,
+    poster = poster,
+    banner = background,
+)
+
 internal const val HomeContinueWatchingMaxRecentProgressItems = 300
 internal const val HomeNextUpInitialResolutionLimit = 32
 private const val NEXT_UP_RESOLUTION_CONCURRENCY = 4

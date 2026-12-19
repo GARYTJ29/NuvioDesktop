@@ -7,7 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import com.nuvio.app.core.input.collectIsPointerHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -957,7 +957,7 @@ internal fun Modifier.desktopPosterHoverScale(
 ): Modifier {
     if (!enabled || !isDesktop) return this
 
-    val pointerOver by interactionSource.collectIsHoveredAsState()
+    val pointerOver by interactionSource.collectIsPointerHoveredAsState()
     val hovered = pointerOver && !rememberIsControllerNavigationActive()
     // Avoid creating 40+ idle GraphicsLayers and spring animations for cards that have never been
     // hovered while scrolling through catalog shelves.

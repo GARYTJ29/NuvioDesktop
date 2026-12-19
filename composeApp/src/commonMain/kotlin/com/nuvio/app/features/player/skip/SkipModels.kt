@@ -12,8 +12,9 @@ data class SkipInterval(
 
 data class NextEpisodeInfo(
     val videoId: String,
-    val season: Int,
-    val episode: Int,
+    /** Null together with [episode] when a movie plays next. */
+    val season: Int?,
+    val episode: Int?,
     val title: String,
     val thumbnail: String?,
     val overview: String?,

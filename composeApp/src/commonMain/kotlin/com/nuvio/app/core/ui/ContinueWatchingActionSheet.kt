@@ -29,6 +29,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.nuvio.app.features.cloud.CloudLibraryContentType
 import com.nuvio.app.features.cloud.cloudLibraryDisplayArtworkUrl
+import com.nuvio.app.features.playlist.PlaylistActionRow
 import com.nuvio.app.features.watchprogress.ContinueWatchingItem
 import kotlinx.coroutines.launch
 import nuvio.composeapp.generated.resources.Res
@@ -50,6 +51,7 @@ fun NuvioContinueWatchingActionSheet(
     onStartFromBeginning: (() -> Unit)? = null,
     onPlayManually: (() -> Unit)? = null,
     onMarkWatched: (() -> Unit)? = null,
+    onAddToPlaylist: (() -> Unit)? = null,
     onRemove: () -> Unit,
 ) {
     if (item == null) return
@@ -106,6 +108,9 @@ fun NuvioContinueWatchingActionSheet(
                     title = stringResource(Res.string.hero_mark_watched),
                     onClick = { dismissAfter(onMarkWatched) },
                 )
+            }
+            if (onAddToPlaylist != null) {
+                PlaylistActionRow(onClick = { dismissAfter(onAddToPlaylist) })
             }
             NuvioBottomSheetActionRow(
                 icon = Icons.Default.DeleteOutline,

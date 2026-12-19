@@ -4,7 +4,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import com.nuvio.app.core.ui.NuvioToastController
 import com.nuvio.app.features.party.PartyMedia
@@ -13,6 +15,9 @@ import com.nuvio.app.features.player.ExternalPlayerPlatform
 import com.nuvio.app.features.player.PlayerLaunch
 import com.nuvio.app.features.player.PlayerLaunchStore
 import com.nuvio.app.features.player.PlayerScreen
+import com.nuvio.app.features.player.PlayerTvEvening
+import com.nuvio.app.features.player.toNextEpisodeInfo
+import com.nuvio.app.features.tvevening.TvEveningRepository
 import com.nuvio.app.features.watchprogress.ResumePromptRepository
 import com.nuvio.app.navigation.NuvioNavigator
 import com.nuvio.app.navigation.PlayerRoute
@@ -29,6 +34,7 @@ internal fun PlayerDestination(
     openExternalStreamUrl: (String) -> Boolean,
     onSystemBackHandlerChanged: (PlayerRoute, (() -> Unit)?) -> Unit,
     onOpenPartyMedia: (PartyMedia) -> Unit,
+    onPlayTvEveningNext: (fromIndex: Int) -> Unit,
 ) {
     val popBack = rememberGuardedPopBackStack(
         navController = navController,
@@ -44,7 +50,22 @@ internal fun PlayerDestination(
         return
     }
     val currentFullscreen = com.nuvio.app.core.ui.isFullscreenActionActive()
-    val initialFullscreen = remember { currentFullscreen }
+    val evening = remember(route.launchId) {
+        TvEveningRepository.session?.takeIf { it.current.item.parentMetaId == launch.parentMetaId }
+    }
+    val currentOnPlayTvEveningNext by rememberUpdatedState(onPlayTvEveningNext)
+    val playerTvEvening = remember(evening) {
+        evening?.let { session ->
+            PlayerTvEvening(
+                next = session.next?.toNextEpisodeInfo(),
+                playNext = { currentOnPlayTvEveningNext(session.index) },
+            )
+        }
+    }
+    // Every episode of an evening opens its own player, so leaving restores what came before the first.
+    val initialFullscreen = remember {
+        if (evening != null) TvEveningRepository.fullscreenBeforeEvening(currentFullscreen) else currentFullscreen
+    }
     val onBackBase = rememberGuardedPlayerPopBackStack(
         navController = navController,
         route = route,
@@ -103,6 +124,7 @@ internal fun PlayerDestination(
         stream = launch.stream,
         sourceFromLinkCache = launch.sourceFromLinkCache,
         sourceAutoSelected = launch.sourceAutoSelected,
+        tvEvening = playerTvEvening,
         onBack = onBack,
         onSystemBackHandlerChanged = registerSystemBack,
         onOpenInExternalPlayer = if (externalPlayerSupported) { { request ->

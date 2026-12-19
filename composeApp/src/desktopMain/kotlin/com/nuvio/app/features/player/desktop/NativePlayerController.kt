@@ -2,6 +2,7 @@ package com.nuvio.app.features.player.desktop
 
 import androidx.compose.ui.graphics.Color
 import co.touchlab.kermit.Logger
+import com.nuvio.app.features.power.PowerMenu
 import com.nuvio.app.features.player.PlayerControlAddonSubtitleItem
 import com.nuvio.app.features.player.PlayerControlEpisodeItem
 import com.nuvio.app.features.player.PlayerControlFilterItem
@@ -33,11 +34,13 @@ import com.nuvio.app.features.player.SubtitleOutlineColorSwatches
 import com.nuvio.app.features.player.SubtitleStyleState
 import com.nuvio.app.features.player.SubtitleTrack
 import com.nuvio.app.features.player.inferForcedSubtitleTrack
+import com.nuvio.app.features.streams.YouTubeStreamResolver
 import com.nuvio.app.features.player.resumeStartFraction
 import com.nuvio.app.features.player.subtitleFormatBadgeForCodec
 import com.nuvio.app.features.player.toStorageHexString
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import java.awt.Component
 import java.awt.event.WindowAdapter
@@ -66,6 +69,11 @@ internal class NativePlayerController(
     private val host: NativePlayerHost,
     private val nativeCreate: NativePlayerCreate = { hostViewPtr, source, headers, lavfOptions, playWhenReady, positionMs, fraction, controlsUrl, decoder, rtx, rtxHdr, sink ->
         NativePlayerBridge.ensureLoaded()
+        if (DesktopHostOs.current == DesktopHostOs.WINDOWS) {
+            runCatching {
+                NativePlayerBridge.setFrameGenerationPreference(DesktopPlayerFrameGenerationStorage.loadMultiplier())
+            }
+        }
         NativePlayerBridge.create(hostViewPtr, source, headers, lavfOptions, playWhenReady, positionMs, fraction, controlsUrl, decoder, rtx, rtxHdr, sink)
     },
     private val nativeDispose: (Long) -> Unit = NativePlayerBridge::dispose,
@@ -82,6 +90,11 @@ internal class NativePlayerController(
 
         /** Cap on waiting for the previous player's teardown so a hung one cannot block playback. */
         const val TEARDOWN_WAIT_MS = 5_000L
+
+        const val ToggleChromeEvent = "toggleChrome"
+
+        /** Overlay events that are not someone using it. */
+        val PassiveControlEvents = setOf("controlsReady", "parentalGuideComplete", "hideChrome", "fetchAddonSubtitles")
 
         @Volatile
         var rememberedVolumeLevel: Float = DesktopPlayerVolumeStorage.loadVolumeLevel() ?: 1f
@@ -134,6 +147,19 @@ internal class NativePlayerController(
     private var onEvent: (String, Double) -> Boolean = { _, _ -> false }
     private var onScrubChange: (Long) -> Boolean = { false }
     private var onScrubFinished: (Long) -> Boolean = { false }
+    private var youTubeEmbedAttempt = 0
+
+    /**
+     * Called on the EDT with the video id when YouTube's embedded player can't play the video
+     * (embedding disabled, removed video, page server failure), so the caller can fall back to
+     * extracting a stream URL.
+     */
+    @Volatile
+    var onYouTubeEmbedFailed: ((videoId: String) -> Unit)? = null
+
+    private val youTubeEmbed: YouTubeEmbedSession?
+        get() = pendingSource?.youTubeEmbed
+
     private fun eventSinkFor(source: PendingSource): NativePlayerEventSink {
         val errorLog = MpvErrorLog()
         return object : NativePlayerEventSink {
@@ -147,6 +173,8 @@ internal class NativePlayerController(
                     null
                 }
                 SwingUtilities.invokeLater {
+                    // mpv only holds the window while YouTube's embed plays, so its errors don't count.
+                    if (errorMessage != null && source.youTubeEmbed != null) return@invokeLater
                     if (errorMessage != null) {
                         if (!releaseRequested && pendingSource === source &&
                             !retryWithOtherUserAgent(source, mpvHttpStatusCode(logLine))
@@ -189,10 +217,20 @@ internal class NativePlayerController(
             requestedHeaders
         }
         fallbackUserAgentHostToRemember = null
+        val youTubeVideoId = YouTubeStreamResolver.videoIdFromUrl(sourceUrl)
+        val youTubeEmbed = youTubeVideoId?.let { videoId ->
+            val pageUrl = YouTubeEmbedServer.pageUrl(videoId, initialPositionMs.coerceAtLeast(0L) / 1000L)
+                ?: run {
+                    SwingUtilities.invokeLater { reportYouTubeEmbedFailure(videoId) }
+                    return
+                }
+            YouTubeEmbedSession(videoId = videoId, pageUrl = "$pageUrl&attempt=${++youTubeEmbedAttempt}")
+        }
         attachSource(
             PendingSource(
                 sourceUrl = sourceUrl,
                 sourceAudioUrl = sourceAudioUrl,
+                youTubeEmbed = youTubeEmbed,
                 headerLines = sentHeaders.toHeaderLines(),
                 lavfOptions = lavfOptions,
                 requestedHeaders = requestedHeaders,
@@ -389,7 +427,12 @@ internal class NativePlayerController(
                 if (!releaseRequested && pendingSource === pending) pending.onError(error.message)
                 return
             }
-        val resolvedSource = mpvPlaybackSource(pending.sourceUrl, pending.sourceAudioUrl)
+        val resolvedSource = if (pending.youTubeEmbed != null) {
+            // The controls page shows YouTube's player; mpv gets an empty source so it stays idle.
+            "null://"
+        } else {
+            mpvPlaybackSource(pending.sourceUrl, pending.sourceAudioUrl)
+        }
 
         // Native create blocks until the player's own UI thread finishes initialising, and that
         // thread creates child windows of the AWT host, which needs the EDT to keep pumping
@@ -506,7 +549,7 @@ internal class NativePlayerController(
         this.onScrubFinished = onScrubFinished
         log.d { "control callbacks attached handle=$handle" }
         host.onCursorActivity = {
-            this.onEvent("cursorActivity", 0.0)
+            if (!this.onEvent("cursorActivity", 0.0)) handleFallbackChromeEvent("cursorActivity")
         }
     }
 
@@ -543,10 +586,13 @@ internal class NativePlayerController(
         currentVolumeLevel = stateWithVolume.volumeLevel ?: currentVolumeLevel
         controlsState = stateWithVolume
         val isFullscreen = isDesktopAppFullscreen(SwingUtilities.getWindowAncestor(host))
+        val embed = youTubeEmbed
         val structureKey = NativeControlsStructureKey(
             state = stateWithVolume.nativeControlsStructureKey(),
             isFullscreen = isFullscreen,
             isInPip = DesktopPlayerPictureInPicture.isEnabled,
+            youTubeEmbedUrl = embed?.pageUrl.orEmpty(),
+            youTubeCommand = embed?.command.orEmpty(),
         )
         if (structureKey == lastSentControlsStructureKey) return
         lastSentControlsStructureKey = structureKey
@@ -556,7 +602,54 @@ internal class NativePlayerController(
                 "speed=${stateWithVolume.playbackSpeedLabel} audioLabel=${stateWithVolume.audioLabel} " +
                 "subsLabel=${stateWithVolume.subtitlesLabel} fullscreen=$isFullscreen"
         }
-        NativePlayerBridge.updateControls(current, stateWithVolume.toControlsJson(isFullscreen, ::refreshControlsForImage))
+        val controlsJson = stateWithVolume.toControlsJson(isFullscreen, ::refreshControlsForImage)
+        NativePlayerBridge.updateControls(
+            current,
+            "{\"youtubeEmbedUrl\":${structureKey.youTubeEmbedUrl.toJsonString()}," +
+                "\"youtubeCommand\":${structureKey.youTubeCommand.toJsonString()}," +
+                controlsJson.removePrefix("{"),
+        )
+    }
+
+    /** Sends [command] to YouTube's embedded player; false when it isn't playing the source. */
+    private fun sendYouTubeCommand(command: String, value: Double = 0.0): Boolean {
+        val embed = youTubeEmbed ?: return false
+        log.d { "youtube command=$command value=$value handle=$handle" }
+        embed.issueCommand(command, value)
+        if (SwingUtilities.isEventDispatchThread()) {
+            updateControls(controlsState)
+        } else {
+            SwingUtilities.invokeLater { updateControls(controlsState) }
+        }
+        return true
+    }
+
+    /** Events from youtube-embed.html, relayed by the controls page. */
+    private fun handleYouTubeEvent(type: String, value: Double) {
+        val embed = youTubeEmbed ?: return
+        when (type) {
+            "youtubeReady" -> embed.ready = true
+            "youtubeState" -> embed.state = value.toInt()
+            "youtubeTime" -> embed.positionMs = (value * 1000.0).toLong().coerceAtLeast(0L)
+            "youtubeDuration" -> embed.durationMs = (value * 1000.0).toLong().coerceAtLeast(0L)
+            "youtubeError" -> {
+                log.w { "youtube embed error code=${value.toInt()} video=${embed.videoId}" }
+                if (!embed.failed) {
+                    embed.failed = true
+                    reportYouTubeEmbedFailure(embed.videoId)
+                }
+            }
+        }
+    }
+
+    private fun reportYouTubeEmbedFailure(videoId: String) {
+        if (releaseRequested) return
+        val onFailed = onYouTubeEmbedFailed
+        if (onFailed != null) {
+            onFailed(videoId)
+        } else {
+            pendingSource?.onError?.invoke("YouTube couldn't play this video.")
+        }
     }
 
     private fun refreshControlsForImage() {
@@ -601,8 +694,29 @@ internal class NativePlayerController(
         }
     }
 
+    /** Whether playback is paused, or null while there is no player to ask. */
+    val isPlaybackPaused: Boolean?
+        get() = handle.takeIf { it != 0L }?.let { current ->
+            runCatching { NativePlayerBridge.isPaused(current) }.getOrNull()
+        }
+
+    /** Shows a toast inside the player overlay, which covers the app's own toasts. */
+    fun showOverlayToast(message: String) {
+        runControlsScript(
+            "typeof showPlayerToast==='function'&&showPlayerToast(${Json.encodeToString(String.serializer(), message)})",
+        )
+    }
+
+    /** Runs [script] in the controls page. Windows only; a no-op until the player exists. */
+    fun runControlsScript(script: String) {
+        if (DesktopHostOs.current != DesktopHostOs.WINDOWS) return
+        val current = handle.takeIf { it != 0L } ?: return
+        runCatching { NativePlayerBridge.executeScript(current, script) }
+            .onFailure { error -> log.w(error) { "controls script failed handle=$current" } }
+    }
+
     fun setNowPlayingMetadata(title: String?, subtitle: String?, artworkUrl: String?) {
-        if (DesktopHostOs.current != DesktopHostOs.MACOS) return
+        if (DesktopHostOs.current != DesktopHostOs.MACOS && DesktopHostOs.current != DesktopHostOs.WINDOWS) return
         currentNowPlayingTitle = title.orEmpty()
         currentNowPlayingSubtitle = subtitle.orEmpty()
         currentArtworkUrl = artworkUrl.orEmpty()
@@ -616,13 +730,28 @@ internal class NativePlayerController(
         }
     }
 
-    fun isPausedForMediaControls(): Boolean = readState(true) { current ->
+    fun isPausedForMediaControls(): Boolean = youTubeEmbed?.let { it.state != YouTubeEmbedSession.PLAYING }
+        ?: readState(true) { current ->
         NativePlayerBridge.isPaused(current) || NativePlayerBridge.isEnded(current)
+    }
+
+    /**
+     * Windows: opens or closes the system media session (media keys, headphone buttons) as the
+     * setting says, and keeps its playing/paused state in step with the app.
+     */
+    fun updateMediaSession(enabled: Boolean, playing: Boolean) {
+        if (DesktopHostOs.current != DesktopHostOs.WINDOWS || releaseRequested) return
+        readState(Unit) { current -> NativePlayerBridge.updateMediaSession(current, enabled, playing) }
     }
 
     fun dispatchMediaPlayback(play: Boolean?) {
         SwingUtilities.invokeLater {
             if (handle == 0L || releaseRequested) return@invokeLater
+            youTubeEmbed?.let { embed ->
+                val paused = embed.state != YouTubeEmbedSession.PLAYING
+                if (play == null || play == paused) sendYouTubeCommand(if (paused) "play" else "pause")
+                return@invokeLater
+            }
             val paused = runCatching { NativePlayerBridge.isPaused(handle) }.getOrDefault(true)
             if (play == null || play == paused) {
                 handlePlayerEvent("keyboardToggle", 0.0)
@@ -658,10 +787,18 @@ internal class NativePlayerController(
     }
 
     private fun handlePlayerEvent(type: String, value: Double) {
+        if (type.startsWith("youtube")) {
+            handleYouTubeEvent(type, value)
+            return
+        }
         if (type.shouldLogNativeControlEvent()) {
             log.d { "event received handle=$handle type=$type value=$value" }
         }
+        // Mouse and keys over the player go to the WebView, not to AWT, so the
+        // overlay's own events are how the idle check hears about them.
+        if (type !in PassiveControlEvents) ActiveDesktopPlayer.onUserActivity?.invoke()
         when (type) {
+            "powerMenu" -> PowerMenu.toggle()
             "cursorActivity" -> host.noteCursorActivity()
             "scrubChange" -> {
                 val handled = onScrubChange(value.toLong())
@@ -687,9 +824,19 @@ internal class NativePlayerController(
                     onDesktopFullscreenChanged()
                 }
             }
+            // A held-direction gamepad scrub: playback is held paused while the
+            // frame follows the target, and the scrubFinish that ends it is the
+            // real seek (see player-ui/gamepad.js).
+            "gamepadPreviewSeek" -> handle.takeIf { it != 0L }?.let { nativeSeekTo(it, value.toLong()) }
+            "gamepadSetPaused" -> handle.takeIf { it != 0L }?.let { NativePlayerBridge.setPaused(it, value != 0.0) }
+            // Windows media session: keyboard media keys, Bluetooth headsets, the media flyout.
+            "mediaPlay" -> dispatchMediaPlayback(true)
+            "mediaPause" -> dispatchMediaPlayback(false)
             "dragWindow" -> NativePlayerBridge.beginWindowDrag(handle)
             "volumeChange" -> setFallbackVolume(value.toFloat())
             "volumeChangeTemporary" -> setTemporaryVolume(value.toFloat())
+            // The Windows bridge applied it already; remember it for the next video.
+            "frameGenerationChanged" -> DesktopPlayerFrameGenerationStorage.saveMultiplier(value.toInt())
             "setPlaybackSpeed" -> {
                 if (onEvent(type, value)) return
                 setPlaybackSpeed(value.toFloat())
@@ -700,6 +847,7 @@ internal class NativePlayerController(
                     log.d { "event delegated type=$type handled=$eventHandled handle=$handle" }
                 }
                 if (eventHandled) return
+                if (handleFallbackChromeEvent(type)) return
                 val action = type.toPlayerControlsAction()
                 if (action == null) return
                 val actionHandled = onAction(action)
@@ -717,11 +865,34 @@ internal class NativePlayerController(
         updateControls(controlsState)
     }
 
+    /**
+     * Keeps the overlay's chrome visibility when the caller doesn't (the trailer player passes a
+     * fixed controls state). The page hides its chrome by itself but shows it again only when
+     * controlsVisible comes back true, so without this the controls stay hidden after auto-hide.
+     */
+    private fun handleFallbackChromeEvent(type: String): Boolean {
+        val visible = when (type) {
+            // toggleChrome is also an action; handleFallbackAction covers it when nothing takes it.
+            ToggleChromeEvent -> !controlsState.controlsVisible
+            "cursorActivity", "keepChromeVisible", "setPlaybackState" -> true
+            "hideChrome" -> false
+            else -> return false
+        }
+        if (controlsState.controlsVisible != visible) {
+            updateControls(controlsState.copy(controlsVisible = visible))
+        }
+        return true
+    }
+
     private fun handleFallbackAction(action: PlayerControlsAction) {
         log.d { "fallback action=$action handle=$handle" }
         when (action) {
             PlayerControlsAction.TogglePlayback,
             PlayerControlsAction.KeyboardTogglePlayback -> {
+                youTubeEmbed?.let { embed ->
+                    sendYouTubeCommand(if (embed.state == YouTubeEmbedSession.PLAYING) "pause" else "play")
+                    return
+                }
                 val current = handle
                 if (current == 0L) return
                 val isEnded = NativePlayerBridge.isEnded(current)
@@ -741,6 +912,7 @@ internal class NativePlayerController(
             PlayerControlsAction.KeyboardVolumeUp -> adjustFallbackVolume(10f)
             PlayerControlsAction.PictureInPicture -> togglePictureInPictureFromShortcut()
             PlayerControlsAction.Speed -> cycleFallbackSpeed()
+            PlayerControlsAction.ToggleChrome -> handleFallbackChromeEvent(ToggleChromeEvent)
             else -> Unit
         }
     }
@@ -821,7 +993,12 @@ internal class NativePlayerController(
         NativePlayerBridge.setSpeed(current, next)
     }
 
-    fun snapshot(): PlayerPlaybackSnapshot = readState(PlayerPlaybackSnapshot(isLoading = true)) { current ->
+    fun snapshot(): PlayerPlaybackSnapshot {
+        youTubeEmbed?.let { embed -> return embed.snapshot() }
+        return nativeSnapshot()
+    }
+
+    private fun nativeSnapshot(): PlayerPlaybackSnapshot = readState(PlayerPlaybackSnapshot(isLoading = true)) { current ->
         val isLoading = NativePlayerBridge.isLoading(current)
         val isEnded = NativePlayerBridge.isEnded(current)
         val videoSize = desktopMpvVideoSize { name -> NativePlayerBridge.stringProperty(current, name) }
@@ -1089,20 +1266,24 @@ internal class NativePlayerController(
 
     override fun play() {
         log.d { "play handle=$handle" }
+        if (sendYouTubeCommand("play")) return
         handle.takeIf { it != 0L }?.let { NativePlayerBridge.setPaused(it, false) }
     }
 
     override fun pause() {
         log.d { "pause handle=$handle" }
+        if (sendYouTubeCommand("pause")) return
         handle.takeIf { it != 0L }?.let { NativePlayerBridge.setPaused(it, true) }
     }
 
     override fun seekTo(positionMs: Long) {
         log.d { "seekTo positionMs=$positionMs handle=$handle" }
+        if (sendYouTubeCommand("seekTo", positionMs / 1000.0)) return
         handle.takeIf { it != 0L }?.let { nativeSeekTo(it, positionMs) }
     }
 
     override fun trySeekTo(positionMs: Long): Boolean {
+        if (sendYouTubeCommand("seekTo", positionMs / 1000.0)) return true
         val current = handle.takeIf { it != 0L } ?: return false
         log.d { "trySeekTo positionMs=$positionMs handle=$current" }
         nativeSeekTo(current, positionMs)
@@ -1111,6 +1292,7 @@ internal class NativePlayerController(
 
     override fun seekBy(offsetMs: Long) {
         log.d { "seekBy offsetMs=$offsetMs handle=$handle" }
+        if (sendYouTubeCommand("seekBy", offsetMs / 1000.0)) return
         handle.takeIf { it != 0L }?.let { NativePlayerBridge.seekBy(it, offsetMs) }
     }
 
@@ -1153,6 +1335,7 @@ internal class NativePlayerController(
 
     override fun setPlaybackSpeed(speed: Float) {
         log.d { "setPlaybackSpeed speed=$speed handle=$handle" }
+        if (sendYouTubeCommand("setSpeed", speed.toDouble())) return
         handle.takeIf { it != 0L }?.let { NativePlayerBridge.setSpeed(it, speed) }
     }
 
@@ -1357,6 +1540,8 @@ private fun String.toPlaybackLogKey(): String {
 
 private fun String.shouldLogNativeControlEvent(): Boolean {
     val normalized = lowercase()
+    // Hover previews fire on every pointer move over the seek bar.
+    if (normalized == "seekhover" || normalized == "seekleave") return false
     return normalized.contains("audio") ||
         normalized.contains("subtitle") ||
         normalized.contains("speed") ||
@@ -1454,6 +1639,8 @@ private fun Int.toHexByte(): String {
 private data class PendingSource(
     val sourceUrl: String,
     val sourceAudioUrl: String?,
+    /** Set when the source plays in YouTube's embedded player instead of mpv. */
+    val youTubeEmbed: YouTubeEmbedSession? = null,
     val headerLines: List<String>,
     val requestedHeaders: Map<String, String>,
     val fallbackFromHostCache: Boolean,
@@ -1516,7 +1703,45 @@ private data class NativeControlsStructureKey(
     val state: PlayerControlsState,
     val isFullscreen: Boolean,
     val isInPip: Boolean,
+    val youTubeEmbedUrl: String = "",
+    val youTubeCommand: String = "",
 )
+
+/** State of one YouTube video playing in the embedded player, as youtube-embed.html reports it. */
+private class YouTubeEmbedSession(val videoId: String, val pageUrl: String) {
+    companion object {
+        // YT.PlayerState values.
+        const val ENDED = 0
+        const val PLAYING = 1
+        const val BUFFERING = 3
+    }
+
+    @Volatile var ready = false
+    @Volatile var state = -1
+    @Volatile var positionMs = 0L
+    @Volatile var durationMs = 0L
+    @Volatile var failed = false
+    private var commandSeq = 0
+
+    /** The last command as "name:value:seq"; the page runs it once per seq. */
+    @Volatile var command = ""
+        private set
+
+    @Synchronized
+    fun issueCommand(name: String, value: Double) {
+        command = "$name:$value:${++commandSeq}"
+    }
+
+    fun snapshot(): PlayerPlaybackSnapshot = PlayerPlaybackSnapshot(
+        isLoading = !ready || state == BUFFERING,
+        isOpening = !ready,
+        isPlaying = state == PLAYING,
+        isEnded = state == ENDED,
+        durationMs = durationMs,
+        positionMs = positionMs,
+        bufferedPositionMs = positionMs,
+    )
+}
 
 private fun PlayerControlsState.toControlsJson(isFullscreen: Boolean, onImageReady: () -> Unit): String =
     buildString {

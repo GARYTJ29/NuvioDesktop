@@ -1,9 +1,5 @@
 package com.nuvio.app.core.build
 
-private val isWindowsDesktop = System.getProperty("os.name")
-    ?.startsWith("Windows", ignoreCase = true)
-    ?: false
-
 actual object AppFeaturePolicy {
     actual val pluginsEnabled: Boolean = true
     actual val downloadsEnabled: Boolean = true

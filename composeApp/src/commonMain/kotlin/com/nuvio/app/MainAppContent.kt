@@ -25,6 +25,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import com.nuvio.app.core.input.AppNavigationBridge
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -136,6 +137,14 @@ import com.nuvio.app.features.library.toMetaPreview
 import com.nuvio.app.features.membership.MemberAccessRepository
 import com.nuvio.app.features.notifications.EpisodeReleaseNotificationsRepository
 import com.nuvio.app.features.p2p.P2pSettingsRepository
+import com.nuvio.app.features.playlist.PlaylistPicker
+import com.nuvio.app.features.playlist.PlaylistRepository
+import com.nuvio.app.features.playlist.PlaylistTarget
+import com.nuvio.app.features.playlist.playlistAction
+import com.nuvio.app.features.playlist.toPlaylistEntry
+import com.nuvio.app.features.tvevening.TvEveningEpisode
+import com.nuvio.app.features.tvevening.TvEveningPlan
+import com.nuvio.app.features.tvevening.TvEveningRepository
 import com.nuvio.app.features.usenet.UsenetPlayback
 import com.nuvio.app.features.party.PartyEvent
 import com.nuvio.app.features.party.PartyMedia
@@ -464,6 +473,15 @@ internal fun MainAppContent(
         }
     }
 
+    // Reload requests from input outside the Compose tree (the desktop gamepad's LB+RS).
+    LaunchedEffect(Unit) {
+        AppNavigationBridge.reloadRequests.collect {
+            val enabledAddons = AddonRepository.uiState.value.addons.enabledAddons()
+            HomeCatalogSettingsRepository.syncCatalogs(enabledAddons)
+            HomeRepository.refresh(enabledAddons)
+        }
+    }
+
     LaunchedEffect(
         liquidGlassNativeTabBarSupported,
         liquidGlassNativeTabBarEnabled,
@@ -774,6 +792,8 @@ internal fun MainAppContent(
         if (inPlaybackFlow) {
             resumePromptItem = null
         }
+        // Leaving playback ends the evening.
+        if (ownsAppRuntime && currentRoute !is StreamRoute && currentRoute !is PlayerRoute) TvEveningRepository.clear()
     }
 
         LaunchedEffect(navController) {
@@ -1020,6 +1040,7 @@ internal fun MainAppContent(
             resumeProgressFraction: Float?,
             manualSelection: Boolean,
             startFromBeginning: Boolean,
+            forceAutoPlay: Boolean = false,
         ) {
             val targetResumePositionMs = if (startFromBeginning) 0L else (resumePositionMs ?: 0L)
             val targetResumeProgressFraction = if (startFromBeginning) null else resumeProgressFraction
@@ -1059,7 +1080,7 @@ internal fun MainAppContent(
                         initialPositionMs = targetResumePositionMs,
                         initialProgressFraction = targetResumeProgressFraction,
                     )
-                    if (externalPlayerSupported && playerSettingsUiState.externalPlayerEnabled) {
+                    if (externalPlayerSupported && playerSettingsUiState.externalPlayerEnabled && !forceAutoPlay) {
                         coroutineScope.launch { openExternalPlayback(playerLaunch) }
                         return
                     }
@@ -1094,6 +1115,7 @@ internal fun MainAppContent(
                     resumeProgressFraction = targetResumeProgressFraction,
                     manualSelection = manualSelection,
                     startFromBeginning = startFromBeginning,
+                    forceAutoPlay = forceAutoPlay,
                 ),
             )
             navController.navigate(
@@ -1306,6 +1328,62 @@ internal fun MainAppContent(
             }
         }
 
+        fun playTvEveningEpisode(episode: TvEveningEpisode) {
+            val item = episode.item
+            launchPlaybackWithDownloadPreference(
+                type = item.parentMetaType,
+                videoId = item.videoId,
+                parentMetaId = item.parentMetaId,
+                parentMetaType = item.parentMetaType,
+                title = item.title,
+                logo = item.logo,
+                poster = item.poster,
+                background = item.playbackBackground(),
+                seasonNumber = item.seasonNumber,
+                episodeNumber = item.episodeNumber,
+                episodeTitle = item.episodeTitle,
+                episodeThumbnail = item.episodeThumbnail,
+                pauseDescription = item.pauseDescription,
+                resumePositionMs = item.resumePositionMs,
+                resumeProgressFraction = item.resumeProgressFraction,
+                manualSelection = false,
+                startFromBeginning = false,
+                forceAutoPlay = true,
+            )
+        }
+
+        fun continueTvEvening(fromIndex: Int, sourceMissing: Boolean) {
+            val session = TvEveningRepository.session?.takeIf { it.index == fromIndex } ?: return
+            val next = TvEveningRepository.advance(fromIndex, sourceMissing)
+            if (sourceMissing) {
+                coroutineScope.launch {
+                    NuvioToastController.show(getString(Res.string.tv_evening_no_source, session.current.item.title))
+                }
+            }
+            if (next == null && !sourceMissing) return
+            if (navController.currentRoute is PlayerRoute || navController.currentRoute is StreamRoute) {
+                navController.popBackStack()
+            }
+            next?.let(::playTvEveningEpisode)
+        }
+
+        val onStartTvEvening: (TvEveningPlan) -> Unit = { plan ->
+            TvEveningRepository.start(plan)?.let { first ->
+                playTvEveningEpisode(first)
+                coroutineScope.launch {
+                    NuvioToastController.show(
+                        getString(Res.string.tv_evening_started, plan.episodes.size, plan.totalMinutes),
+                    )
+                }
+            }
+        }
+
+        val onPlayPlaylist: (Int, String) -> Unit = { playlistId, startKey ->
+            TvEveningRepository.start(PlaylistRepository.playbackPlan(playlistId, startKey))
+                ?.let(::playTvEveningEpisode)
+        }
+        var playlistTarget by remember { mutableStateOf<PlaylistTarget?>(null) }
+
         val onContinueWatchingClick: (ContinueWatchingItem) -> Unit = { item ->
             if (
                 !item.isCloudLibraryContinueWatchingItem() &&
@@ -1432,6 +1510,15 @@ internal fun MainAppContent(
 
                 PlatformEscapeShortcut(navigateBack)
 
+                // LB/RB step through the root tabs (wrapping), only while the tabs are showing;
+                // pushed screens register their own bumper handlers (seasons, filters).
+                fun cycleRootTab(delta: Int): Boolean {
+                    if (currentRoute != null && currentRoute !is TabsRoute) return false
+                    val tabs = AppScreenTab.entries
+                    val index = tabs.indexOf(selectedTab).coerceAtLeast(0)
+                    activateTab(tabs[(index + delta).mod(tabs.size)])
+                    return true
+                }
                 ControllerNavigationHost(
                     currentRoute = currentRoute,
                     selectedTab = selectedTab,
@@ -1439,32 +1526,26 @@ internal fun MainAppContent(
                         navigateBack()
                         true
                     },
-                    onBumperLeft = {
-                        if (currentRoute is TabsRoute) {
-                            val tabs = AppScreenTab.entries
-                            activateTab(tabs[(selectedTab.ordinal - 1 + tabs.size) % tabs.size])
-                            true
-                        } else {
-                            false
+                    onBumperLeft = { cycleRootTab(-1) },
+                    onBumperRight = { cycleRootTab(1) },
+                    // Y on Home/Library ("Search" in the hint bar): jump to the Search tab and
+                    // put the controller on its text field, ready to type.
+                    onActionY = onActionY@{
+                        if (currentRoute != null && currentRoute !is TabsRoute) return@onActionY false
+                        if (selectedTab != AppScreenTab.Home && selectedTab != AppScreenTab.Library) {
+                            return@onActionY false
                         }
-                    },
-                    onBumperRight = {
-                        if (currentRoute is TabsRoute) {
-                            val tabs = AppScreenTab.entries
-                            activateTab(tabs[(selectedTab.ordinal + 1) % tabs.size])
-                            true
-                        } else {
-                            false
+                        activateTab(AppScreenTab.Search)
+                        searchFocusRequestCount++
+                        coroutineScope.launch {
+                            // The tab switch restores remembered focus ~240ms later; land after it.
+                            delay(300)
+                            repeat(10) {
+                                if (ControllerFocusEngine.focusVisibleTextInput()) return@launch
+                                delay(50)
+                            }
                         }
-                    },
-                    onSearch = {
-                        if (currentRoute is TabsRoute) {
-                            activateTab(AppScreenTab.Search)
-                            searchFocusRequestCount++
-                            true
-                        } else {
-                            false
-                        }
+                        true
                     },
                     onOpenNavigation = {
                         ControllerFocusEngine.setNavigationZoneExpanded(true)
@@ -1600,6 +1681,8 @@ internal fun MainAppContent(
                                 onCalendarClick = { navController.navigate(CalendarRoute(calendarTitle)) },
                                 onContinueWatchingClick = onContinueWatchingClick,
                                 onContinueWatchingLongPress = onContinueWatchingLongPress,
+                                onStartTvEvening = onStartTvEvening,
+                                onPlayPlaylist = onPlayPlaylist,
                                 onSwitchProfile = onSwitchProfile,
                                 onSettingsPageClick = if (useNativeNavigation && !isTabletLayout) {
                                     { pageName, title ->
@@ -1738,6 +1821,7 @@ internal fun MainAppContent(
                         p2pEnabled = p2pSettingsUiState.p2pEnabled,
                         openExternalPlayback = ::openExternalPlayback,
                         openExternalStreamUrl = ::openExternalStreamUrl,
+                        onTvEveningSourceMissing = { index -> continueTvEvening(index, sourceMissing = true) },
                     )
                 }
                 entry<PlayerRoute>(
@@ -1778,6 +1862,7 @@ internal fun MainAppContent(
                             }
                         },
                         onOpenPartyMedia = ::openPartyMedia,
+                        onPlayTvEveningNext = { index -> continueTvEvening(index, sourceMissing = false) },
                     )
                 }
                 entry<CatalogRoute> { route ->
@@ -2079,6 +2164,14 @@ internal fun MainAppContent(
                                     }
                                 },
                             ),
+                            playlistAction(
+                                target = if (preview.type.equals("movie", ignoreCase = true)) {
+                                    PlaylistTarget.Title(preview.toPlaylistEntry())
+                                } else {
+                                    PlaylistTarget.NextEpisode(preview)
+                                },
+                                onAdd = { playlistTarget = it },
+                            ),
                         ),
                         hazeState = posterOverlayHazeState,
                         onDismissed = {
@@ -2144,6 +2237,9 @@ internal fun MainAppContent(
                                         ),
                                     )
                                 }
+                                item.toPlaylistEntry()?.let { entry ->
+                                    add(playlistAction(PlaylistTarget.Title(entry), onAdd = { playlistTarget = it }))
+                                }
                                 add(
                                     PosterZoomOverlayAction(
                                         icon = Icons.Default.DeleteOutline,
@@ -2182,10 +2278,14 @@ internal fun MainAppContent(
                 onMarkWatched = selectedContinueWatchingForActions
                     ?.takeIf { it.canMarkWatched() }
                     ?.let { item -> { onContinueWatchingMarkWatched(item) } },
+                onAddToPlaylist = selectedContinueWatchingForActions?.toPlaylistEntry()
+                    ?.let { entry -> { playlistTarget = PlaylistTarget.Title(entry) } },
                 onRemove = {
                     selectedContinueWatchingForActions?.let(onContinueWatchingRemove)
                 },
             )
+
+            PlaylistPicker(target = playlistTarget, onDismiss = { playlistTarget = null })
 
             TrackingListPickerDialog(
                 visible = showLibraryListPicker,

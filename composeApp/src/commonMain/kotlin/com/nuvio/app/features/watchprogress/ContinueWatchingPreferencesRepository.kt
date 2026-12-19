@@ -28,6 +28,8 @@ private data class StoredContinueWatchingPreferences(
     val sortMode: ContinueWatchingSortMode = ContinueWatchingSortMode.DEFAULT,
     @SerialName("click_action")
     val clickAction: ContinueWatchingClickAction = ContinueWatchingClickAction.STREAM,
+    @SerialName("tv_evening_order")
+    val tvEveningOrder: TvEveningOrder = TvEveningOrder.MIX,
 )
 
 object ContinueWatchingPreferencesRepository {
@@ -103,6 +105,7 @@ object ContinueWatchingPreferencesRepository {
                 showResumePromptOnLaunch = stored.showResumePromptOnLaunch,
                 sortMode = stored.sortMode,
                 clickAction = stored.clickAction,
+                tvEveningOrder = stored.tvEveningOrder,
             )
         } else {
             ContinueWatchingPreferencesUiState()
@@ -181,6 +184,13 @@ object ContinueWatchingPreferencesRepository {
         persist()
     }
 
+    fun setTvEveningOrder(order: TvEveningOrder) {
+        ensureLoaded()
+        if (_uiState.value.tvEveningOrder == order) return
+        _uiState.value = _uiState.value.copy(tvEveningOrder = order)
+        persist()
+    }
+
     fun removeDismissedNextUpKeysForContent(contentId: String) {
         ensureLoaded()
         val normalizedContentId = contentId.trim()
@@ -214,6 +224,7 @@ object ContinueWatchingPreferencesRepository {
                     showResumePromptOnLaunch = _uiState.value.showResumePromptOnLaunch,
                     sortMode = _uiState.value.sortMode,
                     clickAction = _uiState.value.clickAction,
+                    tvEveningOrder = _uiState.value.tvEveningOrder,
                 ),
             ),
         )

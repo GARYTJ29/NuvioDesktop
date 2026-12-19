@@ -23,15 +23,19 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.awt.SwingPanel
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import com.nuvio.app.features.gamepad.GamepadRouter
+import com.nuvio.app.features.gamepad.PlayerGamepadHandler
 import com.nuvio.app.core.ui.AppPresenceState
 import com.nuvio.app.core.ui.LocalNuvioPlatformDensity
 import com.nuvio.app.core.ui.PresenceSnapshot
+import com.nuvio.app.features.player.desktop.ActiveDesktopPlayer
 import com.nuvio.app.features.player.desktop.DesktopHostOs
 import com.nuvio.app.features.player.desktop.DesktopPlayerPictureInPicture
 import com.nuvio.app.features.player.desktop.NativePlayerController
@@ -40,6 +44,11 @@ import com.nuvio.app.features.player.desktop.desktopFullscreenChanges
 import com.nuvio.app.features.audiosync.createDesktopAudioSyncFallback
 import com.nuvio.app.features.autosync.AutoSyncMpvCoordinator
 import com.nuvio.app.features.autosync.DesktopAutoSyncMpvPlatform
+import com.nuvio.app.features.streams.YouTubeStreamResolver
+import kotlinx.coroutines.launch
+import nuvio.composeapp.generated.resources.Res
+import nuvio.composeapp.generated.resources.youtube_resolution_failed
+import org.jetbrains.compose.resources.getString
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.drop
@@ -79,8 +88,8 @@ actual fun PlatformPlayerSurface(
         DesktopHostOs.current == DesktopHostOs.LINUX
     ) {
         NativePlayerSurface(
-            sourceUrl = sourceUrl,
-            sourceAudioUrl = sourceAudioUrl,
+            requestedSourceUrl = sourceUrl,
+            requestedSourceAudioUrl = sourceAudioUrl,
             sourceAvailable = sourceAvailable,
             sourceHeaders = sourceHeaders,
             clearKeys = clearKeys,
@@ -115,8 +124,8 @@ actual fun PlatformPlayerSurface(
 
 @Composable
 private fun NativePlayerSurface(
-    sourceUrl: String,
-    sourceAudioUrl: String?,
+    requestedSourceUrl: String,
+    requestedSourceAudioUrl: String?,
     sourceAvailable: Boolean,
     sourceHeaders: Map<String, String>,
     clearKeys: String?,
@@ -140,6 +149,13 @@ private fun NativePlayerSurface(
     val platformDensity = LocalNuvioPlatformDensity.current
     val host = remember { NativePlayerHost() }
     val controller = remember(host) { NativePlayerController(host) }
+    // A YouTube watch URL plays in YouTube's embedded player. When that refuses the video,
+    // mpv plays a stream URL extracted on the device instead.
+    var youTubeFallbackUrl by remember(requestedSourceUrl) { mutableStateOf<String?>(null) }
+    val sourceUrl = youTubeFallbackUrl ?: requestedSourceUrl
+    // The fallback URL carries its own audio; a separate track only belongs to the requested source.
+    val sourceAudioUrl = if (youTubeFallbackUrl != null) null else requestedSourceAudioUrl
+    val youTubeFallbackScope = rememberCoroutineScope()
     val hostFirstPaintComplete = remember { mutableStateOf(false) }
     val hostFirstFullSizePaintComplete = remember { mutableStateOf(false) }
     val playbackHeaders = remember(sourceHeaders) { sanitizePlaybackHeaders(sourceHeaders) }
@@ -188,6 +204,7 @@ private fun NativePlayerSurface(
     val decoderPriority = playerSettings.decoderPriority
     val nvidiaRtxSuperResolutionEnabled = playerSettings.nvidiaRtxSuperResolutionEnabled
     val nvidiaRtxHdrEnabled = playerSettings.nvidiaRtxHdrEnabled
+    val latestSystemMediaControlsEnabled = rememberUpdatedState(playerSettings.systemMediaControlsEnabled)
 
     SideEffect {
         onControllerReady(readyController)
@@ -225,8 +242,38 @@ private fun NativePlayerSurface(
         )
     }
 
-    DisposableEffect(controller, sourceAvailable, sourceUrl, sourceAudioUrl, playbackHeaders, clearKeys) {
+    // While the player is up the pad drives the overlay instead of the app.
+    DisposableEffect(controller) {
+        val gamepadHandler = PlayerGamepadHandler(controller)
+        GamepadRouter.playerHandler = gamepadHandler
+        ActiveDesktopPlayer.controller = controller
+        onDispose {
+            if (GamepadRouter.playerHandler === gamepadHandler) GamepadRouter.playerHandler = null
+            if (ActiveDesktopPlayer.controller === controller) ActiveDesktopPlayer.controller = null
+        }
+    }
+    val gamepadConnected by GamepadRouter.connected.collectAsState()
+    LaunchedEffect(controller, gamepadConnected) {
+        (GamepadRouter.playerHandler as? PlayerGamepadHandler)?.setActive(gamepadConnected)
+    }
+
+    DisposableEffect(controller, sourceAvailable, requestedSourceUrl, requestedSourceAudioUrl, playbackHeaders, clearKeys) {
         onDispose { controller.dispose() }
+    }
+
+    DisposableEffect(controller, requestedSourceUrl) {
+        controller.onYouTubeEmbedFailed = { videoId ->
+            youTubeFallbackScope.launch {
+                val resolver = YouTubeStreamResolver.Default
+                val url = resolver.extractPlayerUrl(YouTubeStreamResolver.watchUrl(videoId))
+                if (url != null) {
+                    youTubeFallbackUrl = url
+                } else {
+                    latestOnError.value(getString(Res.string.youtube_resolution_failed))
+                }
+            }
+        }
+        onDispose { controller.onYouTubeEmbedFailed = null }
     }
 
     // The controls overlay owns the player shortcuts. After alt-tab, desktop
@@ -343,7 +390,9 @@ private fun NativePlayerSurface(
         while (true) {
             if (!controller.isReleasing) {
                 val (snapshot, paused) = withContext(Dispatchers.IO) {
-                    controller.snapshot() to controller.isPausedForMediaControls()
+                    val paused = controller.isPausedForMediaControls()
+                    controller.updateMediaSession(latestSystemMediaControlsEnabled.value, playing = !paused)
+                    controller.snapshot() to paused
                 }
                 onSnapshot(snapshot)
                 mprisPlayer?.setPlaying(!paused)

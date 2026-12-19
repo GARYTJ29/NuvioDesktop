@@ -23,6 +23,10 @@ internal object DesktopEscapeShortcut {
     val onBack: (() -> Unit)?
         get() = synchronized(modalHandlers) { modalHandlers.lastOrNull() } ?: baseHandler
 
+    /** True while a dialog, sheet or panel has pushed its own back handler. */
+    val hasModalHandler: Boolean
+        get() = synchronized(modalHandlers) { modalHandlers.isNotEmpty() }
+
     fun register(handler: () -> Unit) {
         baseHandler = handler
     }

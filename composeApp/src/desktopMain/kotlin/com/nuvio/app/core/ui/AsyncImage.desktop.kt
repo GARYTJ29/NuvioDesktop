@@ -2,7 +2,7 @@ package com.nuvio.app.core.ui
 
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import com.nuvio.app.core.input.collectIsPointerHoveredAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
@@ -56,7 +56,7 @@ internal actual fun NuvioAsyncImage(
     } else {
         null
     }
-    val hovered: State<Boolean> = hoverSource?.collectIsHoveredAsState() ?: NeverHovered
+    val hovered: State<Boolean> = hoverSource?.collectIsPointerHoveredAsState() ?: NeverHovered
     val playing: () -> Boolean = when (desktopAnimation) {
         NuvioDesktopAnimation.Always -> AlwaysPlaying
         NuvioDesktopAnimation.OnHover -> remember(hovered) { { hovered.value } }

@@ -1,4 +1,5 @@
 import org.gradle.api.DefaultTask
+import org.gradle.api.GradleException
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.provider.Property
@@ -890,8 +891,11 @@ val windowsPlayerBridgeCommand = if (missingWindowsPlayerBridgeInputs.isNotEmpty
         powershellCommand,
     )
 }
+// Up-to-date checks on the declared inputs/outputs decide when this reruns, so
+// an edit to player_bridge.cpp rebuilds the DLL without a clean build. Keep the
+// task free of script references: one would make Gradle discard the
+// configuration cache on every build.
 val buildWindowsPlayerBridge = tasks.register<Exec>("buildWindowsPlayerBridge") {
-    notCompatibleWithConfigurationCache("Builds a host-local player bridge against WebView2 and libmpv for Windows.")
     enabled = isWindowsHost
     inputs.file(windowsPlayerBridgeSource)
     if (windowsWebView2IncludeDir.exists()) {
@@ -903,7 +907,6 @@ val buildWindowsPlayerBridge = tasks.register<Exec>("buildWindowsPlayerBridge") 
     outputs.file(windowsPlayerBridgeOutput)
     outputs.file(windowsPlayerBridgeImportLib)
     outputs.file(windowsPlayerBridgePdb)
-    onlyIf { !windowsPlayerBridgeOutput.get().asFile.exists() }
     commandLine(windowsPlayerBridgeCommand)
 }
 
@@ -925,6 +928,12 @@ val prepareWindowsPlayerRuntime = tasks.register<Sync>("prepareWindowsPlayerRunt
         windowsLibmpvDll?.exists() == true -> {
             from(windowsLibmpvDll)
         }
+    }
+    // Seek-bar hover thumbnails: forked thumbfast.lua (loaded into libmpv) plus the
+    // standalone mpv.exe it spawns to decode frames. Kept flat next to libmpv so the
+    // runtime index and local-build copy pick them up unchanged.
+    from(layout.projectDirectory.dir("src/desktopMain/native/windows/thumbfast")) {
+        include("thumbfast.lua", "mpv.exe")
     }
 }
 
@@ -1039,24 +1048,33 @@ val prepareMacosPlayerAppResources = tasks.register<Sync>("prepareMacosPlayerApp
     into(macosPlayerAppResourcesRoot.map { it.dir("macos/native/macos") })
 }
 
-tasks.withType<Jar>().configureEach {
-    if (isWindowsHost && name == "desktopJar") {
-        dependsOn(buildWindowsPlayerBridge, prepareWindowsPlayerRuntime, generateWindowsPlayerRuntimeIndex)
-        from(windowsPlayerBridgeOutput) {
+// The Windows player natives (~240MB: libmpv, mpv.exe, the engine, the bridge)
+// live in their own jar on the desktop runtime classpath rather than in
+// desktopJar. They are still found as /native/windows/* classpath resources,
+// but a Kotlin-only change no longer recompresses them: this jar rebuilds only
+// when a native file changes.
+val desktopWindowsNativesJar = tasks.register<Jar>("desktopWindowsNativesJar") {
+    enabled = isWindowsHost
+    dependsOn(buildWindowsPlayerBridge, prepareWindowsPlayerRuntime, generateWindowsPlayerRuntimeIndex)
+    archiveFileName.set("nuvio-windows-natives.jar")
+    destinationDirectory.set(layout.buildDirectory.dir("native/windows-jar"))
+    from(windowsPlayerBridgeOutput) {
+        into("native/windows")
+    }
+    from(windowsPlayerRuntimeOutput) {
+        into("native/windows")
+    }
+    from(layout.projectDirectory.file("src/desktopMain/native/windows/engine/nuvio_engine.dll")) {
+        into("native/windows")
+    }
+    if (usenetEngineTarget != null) {
+        from(downloadUsenetEngine) {
             into("native/windows")
-        }
-        from(windowsPlayerRuntimeOutput) {
-            into("native/windows")
-        }
-        from(layout.projectDirectory.file("src/desktopMain/native/windows/engine/nuvio_engine.dll")) {
-            into("native/windows")
-        }
-        if (usenetEngineTarget != null) {
-            from(downloadUsenetEngine) {
-                into("native/windows")
-            }
         }
     }
+}
+
+tasks.withType<Jar>().configureEach {
     if (isLinuxHost && name == "desktopJar") {
         dependsOn(buildLinuxPlayerBridge)
         from(linuxPlayerBridgeOutput) {
@@ -1140,10 +1158,26 @@ abstract class DownloadAudioSyncRuntimeTask : DefaultTask() {
         val partial = File(aar.path + ".part")
         val url = URI("https://github.com/k2-fsa/sherpa-onnx/releases/download/v${version.get()}/${fileName.get()}")
         try {
-            url.toURL().openConnection().apply {
-                connectTimeout = 30_000
-                readTimeout = 60_000
-            }.getInputStream().use { input -> partial.outputStream().use { input.copyTo(it) } }
+            try {
+                url.toURL().openConnection().apply {
+                    connectTimeout = 30_000
+                    readTimeout = 60_000
+                }.getInputStream().use { input -> partial.outputStream().use { input.copyTo(it) } }
+            } catch (javaFailure: Exception) {
+                // Some machines block the JVM's own HTTPS (a proxy or antivirus the JDK trust store
+                // doesn't know, or a broken IPv6 route) while the system curl gets through. The
+                // checksum below still verifies whatever arrives.
+                logger.warn("Java download of $url failed (${javaFailure.message}); retrying with curl")
+                partial.delete()
+                val curl = ProcessBuilder(
+                    "curl", "-sSfL", "--retry", "3", "--connect-timeout", "30",
+                    "-o", partial.absolutePath, url.toString(),
+                ).redirectErrorStream(true).start()
+                val curlOutput = curl.inputStream.bufferedReader().readText()
+                if (curl.waitFor() != 0) {
+                    throw GradleException("Could not download $url with Java or curl: $curlOutput", javaFailure)
+                }
+            }
             val digest = MessageDigest.getInstance("SHA-256")
                 .digest(partial.readBytes()).joinToString("") { "%02x".format(it) }
             check(digest == sha256.get()) { "Checksum mismatch for $url" }
@@ -1421,6 +1455,9 @@ kotlin {
                     files(downloadDesktopAudioSyncRuntime.map { task -> task.flatMap { it.outputFile } })
                         .builtBy(downloadDesktopAudioSyncRuntime),
                 )
+                if (isWindowsHost) {
+                    runtimeOnly(files(desktopWindowsNativesJar))
+                }
             }
         }
         val androidHostTest by getting {

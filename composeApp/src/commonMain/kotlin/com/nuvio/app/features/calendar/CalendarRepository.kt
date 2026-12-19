@@ -24,6 +24,7 @@ import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -40,6 +41,7 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
@@ -59,6 +61,7 @@ internal const val CALENDAR_FETCH_BATCH_SIZE = 6
 private const val TARGETS_SHARE_TIMEOUT_MS = 5_000L
 private const val SOURCE_WAIT_MS = 15_000L
 private const val REFRESH_DEBOUNCE_MS = 500L
+private const val NEW_RELEASE_TICK_MS = 15 * 60_000L
 
 @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 object CalendarRepository {
@@ -205,6 +208,18 @@ object CalendarRepository {
         WatchProgressRepository.uiState.map { it.entries }.distinctUntilChanged(),
     ) { watchedKeys, entries -> CalendarWatched(watchedKeys, completedCalendarEpisodes(entries)) }
 
+    private val clock: Flow<Long> = flow {
+        while (true) {
+            emit(EpisodeReleaseDatePlatform.nowEpochMs())
+            delay(NEW_RELEASE_TICK_MS)
+        }
+    }
+
+    val newReleases: Flow<List<CalendarNewRelease>> = combine(series, watched, clock) { series, watched, nowMs ->
+        calendarNewReleases(series, nowMs, watched::contains)
+    }.distinctUntilChanged()
+        .flowOn(Dispatchers.Default)
+
     val uiState: StateFlow<CalendarUiState> = combine(
         series,
         isRefreshing,
@@ -279,6 +294,15 @@ object CalendarRepository {
             .distinctUntilChanged()
             .debounce(REFRESH_DEBOUNCE_MS)
             .collect { refresh() }
+    }
+
+    /** Keeps followed shows current without a request while nothing is due. */
+    suspend fun refreshDueTargets() {
+        targets
+            .map { list -> list.mapTo(HashSet<String>()) { it.contentId } }
+            .distinctUntilChanged()
+            .debounce(REFRESH_DEBOUNCE_MS)
+            .collect { refresh(it) }
     }
 
     fun clearLocalState() {

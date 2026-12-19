@@ -3,11 +3,16 @@ package com.nuvio.app.core.storage
 import java.net.JarURLConnection
 import java.net.URL
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
+import java.util.Comparator
 
 internal object DesktopCache {
+    private const val PRUNE_GRACE_MS = 10 * 60 * 1000L
+    private val versionDirectoryName = Regex("[0-9a-f]{24}")
+
     fun installVersionedFiles(namespace: String, files: Map<String, ByteArray>): Path {
         require(files.isNotEmpty())
         val directory = versionedDirectory(namespace, files)
@@ -34,6 +39,32 @@ internal object DesktopCache {
         }
         pruneOtherVersions(namespace, directory)
         return directory
+    }
+
+    /**
+     * Deletes the other versions installed next to [current]. [libraryName] goes first: Windows refuses to
+     * delete a loaded library, so a version still used by another running instance is left untouched.
+     * Other systems allow that delete, so only call this on Windows. Recently changed versions are kept
+     * because another instance may still be installing them.
+     */
+    fun pruneOldVersions(current: Path, libraryName: String) {
+        val newestAllowed = System.currentTimeMillis() - PRUNE_GRACE_MS
+        val oldVersions = Files.list(current.parent).use { entries ->
+            entries.filter { entry ->
+                entry != current &&
+                    versionDirectoryName.matches(entry.fileName.toString()) &&
+                    Files.isDirectory(entry, LinkOption.NOFOLLOW_LINKS) &&
+                    Files.getLastModifiedTime(entry).toMillis() < newestAllowed
+            }.toList()
+        }
+        oldVersions.forEach { directory ->
+            runCatching {
+                Files.deleteIfExists(directory.resolve(libraryName))
+                Files.walk(directory).use { paths ->
+                    paths.sorted(Comparator.reverseOrder()).forEach(Files::deleteIfExists)
+                }
+            }
+        }
     }
 
     /**

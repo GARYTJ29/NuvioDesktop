@@ -44,6 +44,7 @@ import com.nuvio.app.core.ui.nuvio
 import com.nuvio.app.core.ui.nuvioSafeBottomPadding
 import com.nuvio.app.core.i18n.localizedSeasonEpisodeCode
 import com.nuvio.app.features.details.MetaVideo
+import com.nuvio.app.features.playlist.PlaylistActionRow
 import com.nuvio.app.features.tracking.TrackingMediaReference
 import com.nuvio.app.features.tracking.TrackingRatingState
 import kotlinx.coroutines.launch
@@ -67,6 +68,7 @@ fun EpisodeWatchedActionSheet(
     showPlayManually: Boolean = false,
     onPlayManually: (() -> Unit)? = null,
     ratingMedia: TrackingMediaReference? = null,
+    onAddToPlaylist: (() -> Unit)? = null,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val coroutineScope = rememberCoroutineScope()
@@ -150,6 +152,14 @@ fun EpisodeWatchedActionSheet(
                                 dismiss()
                             },
                         )
+                        if (onAddToPlaylist != null) {
+                            PlaylistActionRow(
+                                onClick = {
+                                    onAddToPlaylist()
+                                    dismiss()
+                                },
+                            )
+                        }
                         if (ratingState.isAvailable) {
                             val rated = ratingState.rating
                             NuvioBottomSheetActionRow(
