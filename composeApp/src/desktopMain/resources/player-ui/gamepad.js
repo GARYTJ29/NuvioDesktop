@@ -248,7 +248,10 @@
   };
 
   // --- menus -----------------------------------------------------------------
-  const modalElement = () => (isPartyConfirmOpen() ? partyConfirm : modalByName[activeModal]);
+  const modalElement = () => {
+    if (isPartyConfirmOpen()) return partyConfirm;
+    return fontPickerOpen ? subtitleFontModal : modalByName[activeModal];
+  };
 
   const modalFocusables = modal => Array.from(modal.querySelectorAll(
     'button:not([disabled]):not([hidden]), input:not([disabled]):not([hidden]), [tabindex]:not([tabindex="-1"])',
@@ -264,13 +267,15 @@
       (items.find(el => el.classList.contains("selected")) || items[0]).focus();
       return true;
     }
+    // Up and down stay in their own column of the subtitle panel.
+    const rail = direction === "up" || direction === "down" ? current.closest(".subtitle-rail") : null;
     const from = current.getBoundingClientRect();
     const fromX = from.left + from.width / 2;
     const fromY = from.top + from.height / 2;
     let best = null;
     let bestScore = Infinity;
     for (const el of items) {
-      if (el === current) continue;
+      if (el === current || (rail && !rail.contains(el))) continue;
       const r = el.getBoundingClientRect();
       const x = r.left + r.width / 2;
       const y = r.top + r.height / 2;

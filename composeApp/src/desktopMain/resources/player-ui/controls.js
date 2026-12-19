@@ -1533,6 +1533,38 @@ const resetSubtitleSelectionState = () => {
   clearPendingCustomSubtitleStyling();
 };
 
+// Panels rebuild their rows on every state refresh, and a controller press causes
+// one. Focus goes with the old row, so it is put back on the matching new row.
+// Mouse focus is left alone: Space should keep toggling playback after a click.
+let restoringModalFocus = false;
+const modalFocusCandidates = container =>
+  Array.from(container.querySelectorAll('button, input, [tabindex]:not([tabindex="-1"])'));
+const keepModalFocus = renderModal => {
+  const focused = document.activeElement;
+  const keep = focused && focused.closest(".modal-layer") &&
+    (document.documentElement.classList.contains("gamepad-active") || focused.matches(":focus-visible"));
+  const container = keep ? focused.parentElement.closest("[id]") : null;
+  if (!container) {
+    renderModal();
+    return;
+  }
+  const text = focused.textContent;
+  const index = modalFocusCandidates(container).indexOf(focused);
+  const wasRestoring = restoringModalFocus;
+  restoringModalFocus = true;
+  try {
+    renderModal();
+    if (focused.isConnected || !container.isConnected) return;
+    const items = modalFocusCandidates(container);
+    const sameRow = items[index] && items[index].textContent === text ? items[index] : null;
+    const target = sameRow || items.find(item => item.textContent === text) ||
+      items[Math.min(index, items.length - 1)];
+    if (target) target.focus({ preventScroll: true });
+  } finally {
+    restoringModalFocus = wasRestoring;
+  }
+};
+
 const appendSubtitleLanguageRow = item => {
   const row = document.createElement("button");
   row.type = "button";
@@ -1887,14 +1919,14 @@ const renderSubtitleSyncStatus = () => {
   subtitleSyncStatus.append(icon, text);
 };
 
-const renderSubtitleModal = () => {
+const renderSubtitleModal = () => keepModalFocus(() => {
   subtitlePanelTitle.textContent = state.subtitlesPanelTitle || "Subtitles";
   subtitleLanguageRailTitle.textContent = state.subtitleLanguagesLabel || "Languages";
   subtitleOptionsRailTitle.textContent = state.subtitlesPanelTitle || "Subtitles";
   subtitleStyleRailTitle.textContent = state.subtitleStyleTabLabel || "Style";
   renderSubtitleSelectionRails();
   renderSubtitleSyncStatus();
-};
+});
 
 const filterRows = document.querySelectorAll(".filter-row");
 let filterRowPointerId = null;
@@ -2705,7 +2737,7 @@ const renderChapterMarks = () => {
   setText(chapterTitle, index >= 0 && state.chapterTitleEnabled !== false ? chapters[index].title : "");
 };
 
-const renderActiveModal = (modalOpened = false) => {
+const renderActiveModal = (modalOpened = false) => keepModalFocus(() => {
   if (activeModal === "audio") renderAudioTrackList();
   if (activeModal === "subtitles") renderSubtitleModal();
   if (activeModal === "speed") renderSpeedOptionList();
@@ -2716,7 +2748,7 @@ const renderActiveModal = (modalOpened = false) => {
   if (activeModal === "submitIntro") renderSubmitIntroModal();
   if (activeModal === "p2pConsent") renderP2pConsentModal();
   if (activeModal === "party") renderPartyModal();
-};
+});
 
 window.nuvioNativeViewportChanged = () => {
   root.classList.add("native-resizing");
@@ -3434,6 +3466,7 @@ document.addEventListener("pointerleave", event => {
   if (!event.relatedTarget) updateChromePointerInside(false);
 }, true);
 document.addEventListener("focusin", event => {
+  if (restoringModalFocus) return;
   isChromeFocusInside = !isChromePointerDown &&
     isChromeInteractionTarget(event.target) && event.target.matches(":focus-visible");
   const actionButton = event.target.closest && event.target.closest(".action-pill .action");
@@ -3446,6 +3479,7 @@ document.addEventListener("focusin", event => {
   }
 }, true);
 document.addEventListener("focusout", () => {
+  if (restoringModalFocus) return;
   isChromeFocusInside = false;
   noteChromeActivity(true);
 }, true);
