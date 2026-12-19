@@ -561,6 +561,17 @@ const send = (type, value = 0, extra = null) => {
   if (webViewBridge) webViewBridge.postMessage(message);
 };
 
+// Windows only redraws the cursor when the mouse moves, so CSS cursor:none does
+// nothing for a mouse left still while a controller is used. The Windows bridge
+// clears it natively instead; the other platforms do not use this message.
+let nativeCursorHidden = false;
+const syncNativeCursorHidden = hidden => {
+  if (nativeCursorHidden === hidden) return;
+  if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.player) return;
+  nativeCursorHidden = hidden;
+  send("cursorHidden", hidden ? 1 : 0);
+};
+
 const syncFullscreenButtons = () => {
   const isFullscreen = Boolean(state.isFullscreen);
   const icon = isFullscreen ? "#icon-fullscreen-exit" : "#icon-fullscreen";
@@ -3027,7 +3038,9 @@ const renderChrome = () => {
   root.classList.toggle("modal-open", Boolean(activeModal));
   root.classList.toggle("info-open", activeModal === "streamInfo");
   root.classList.toggle("source-visible", Boolean(!showError && !isPlaying && !state.isLoading && (state.streamTitle || state.providerName)));
-  root.classList.toggle("cursor-hidden", !showError && !state.controlsVisible && !activeModal);
+  const cursorHidden = !showError && !state.controlsVisible && !activeModal;
+  root.classList.toggle("cursor-hidden", cursorHidden);
+  syncNativeCursorHidden(cursorHidden && !document.documentElement.classList.contains("youtube-embed-active"));
   const showOpening = renderOpeningOverlay(showError);
   if (state.pauseOverlayEnabled || showError) renderPauseMetadataOverlay(showOpening || showError);
   syncParentalGuide(showOpening || showError);

@@ -1177,6 +1177,31 @@ public:
         if (refreshRtxTargetSize()) applyVideoFilter();
         layoutNativeSubviews();
         syncControls();
+        // The page, or a window changing under the pointer, can put the cursor back.
+        if (cursorHidden) hideIdleCursor();
+    }
+
+    void setCursorHidden(bool hidden) {
+        cursorHidden = hidden;
+        if (!hidden) return;
+        GetCursorPos(&cursorHiddenAt);
+        hideIdleCursor();
+    }
+
+    // Clears the cursor of a mouse that is not moving. Windows asks for a new
+    // cursor on the next move, so nothing has to be restored here. UI thread only.
+    void hideIdleCursor() {
+        CURSORINFO info = {};
+        info.cbSize = sizeof(info);
+        if (!containerHwnd || !GetCursorInfo(&info)) return;
+        if (!(info.flags & CURSOR_SHOWING) || !info.hCursor) return;
+        // Once the mouse moves, the page decides the cursor again.
+        if (info.ptScreenPos.x != cursorHiddenAt.x || info.ptScreenPos.y != cursorHiddenAt.y) return;
+        HWND hovered = WindowFromPoint(info.ptScreenPos);
+        if (!hovered || (hovered != containerHwnd && !IsChild(containerHwnd, hovered))) return;
+        // WebView2's child windows belong to another process, but a parent and its
+        // children share one input queue, so this reaches the cursor they set.
+        SetCursor(nullptr);
     }
 
     void updateControlsJson(const std::string &controlsJson) {
@@ -1663,6 +1688,8 @@ private:
     }
     HWND hostHwnd = nullptr;
     HWND containerHwnd = nullptr;
+    bool cursorHidden = false;
+    POINT cursorHiddenAt = {};
     HWND messageHwnd = nullptr;
     DWORD uiThreadId = 0;
     bool didOleInitialize = false;
@@ -2500,6 +2527,10 @@ private:
         }
         if (type == "seekLeave") {
             clearThumbfastPreview();
+            return;
+        }
+        if (type == "cursorHidden") {
+            setCursorHidden(value >= 0.5);
             return;
         }
         if (type == "dragWindow") {
