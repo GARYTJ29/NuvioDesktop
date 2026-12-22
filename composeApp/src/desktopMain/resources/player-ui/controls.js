@@ -4532,6 +4532,19 @@ document.addEventListener("keydown", event => {
     }
     return;
   }
+  // Backspace leaves the player in one press, even in fullscreen, where Escape
+  // only exits fullscreen. The app window has the same shortcut, but keys reach
+  // this page once it has focus. Not with a panel open or in a text field, where
+  // Backspace has to delete text.
+  if (event.key === "Backspace" && !event.repeat && !event.ctrlKey && !event.altKey &&
+      !event.metaKey && !event.shiftKey && !activeModal && !isPartyConfirmOpen() &&
+      !isTextEntryTarget(event.target)) {
+    clearSpaceHoldTimerAndStopSpeedBoost();
+    event.preventDefault();
+    if (state.isInPip) send("pictureInPicture", 0);
+    else send("back", 0);
+    return;
+  }
   if (playbackErrorText()) return;
   const isMacFullscreenShortcut = event.code === "KeyF" && event.metaKey && event.ctrlKey && !event.altKey;
   const isPlainKeyF = event.code === "KeyF" && !event.metaKey && !event.ctrlKey && !event.altKey;

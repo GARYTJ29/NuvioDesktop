@@ -80,6 +80,7 @@ internal fun PlaylistGlance(
     watchedKeys: Set<String>,
     onPlay: (startKey: String) -> Unit,
     onDismiss: () -> Unit,
+    summary: String? = null,
 ) {
     val startKey = entries.startKey(watchedKeys) ?: return
     val play by rememberUpdatedState { onPlay(startKey) }
@@ -99,7 +100,10 @@ internal fun PlaylistGlance(
     DialogSurface(
         onDismissRequest = onDismiss,
         title = name,
-        message = stringResource(Res.string.playlist_starting_in, secondsLeft.coerceAtLeast(1)),
+        message = listOfNotNull(
+            summary,
+            stringResource(Res.string.playlist_starting_in, secondsLeft.coerceAtLeast(1)),
+        ).joinToString(" · "),
     ) {
         LazyColumn(
             state = rememberLazyListState(entries.indexOfFirst { it.key == startKey }),

@@ -66,6 +66,7 @@ import com.nuvio.app.features.playlist.PlaylistDialog
 import com.nuvio.app.features.playlist.PlaylistGlance
 import com.nuvio.app.features.playlist.displayName
 import com.nuvio.app.features.playlist.rememberWatchedPlaylistKeys
+import com.nuvio.app.features.playlist.toPlaylistEntry
 import com.nuvio.app.features.watchprogress.ContinueWatchingItem
 import com.nuvio.app.features.watchprogress.ContinueWatchingPreferencesRepository
 import com.nuvio.app.features.watchprogress.TvEveningOrder
@@ -111,6 +112,7 @@ internal fun TvEveningSection(
         }
     }
     var choosingDuration by remember { mutableStateOf(false) }
+    var plannedEvening by remember { mutableStateOf<TvEveningPlan?>(null) }
     var startingPlaylistId by remember { mutableStateOf<Int?>(null) }
     var editingPlaylistId by remember { mutableStateOf<Int?>(null) }
 
@@ -175,9 +177,24 @@ internal fun TvEveningSection(
             releaseRank = releaseRank,
             onPlanned = { plan ->
                 choosingDuration = false
-                onStartEvening(plan)
+                // Show which shows were picked before playback starts by itself.
+                if (plan.glanceEntries().isEmpty()) onStartEvening(plan) else plannedEvening = plan
             },
             onDismiss = { choosingDuration = false },
+        )
+    }
+
+    plannedEvening?.let { plan ->
+        PlaylistGlance(
+            name = stringResource(Res.string.tv_evening_title),
+            summary = stringResource(Res.string.tv_evening_summary, plan.episodes.size, plan.totalMinutes),
+            entries = remember(plan) { plan.glanceEntries() },
+            watchedKeys = emptySet(),
+            onPlay = { startKey ->
+                plannedEvening = null
+                onStartEvening(plan.startingAt(startKey))
+            },
+            onDismiss = { plannedEvening = null },
         )
     }
 
@@ -205,6 +222,12 @@ internal fun TvEveningSection(
         )
     }
 }
+
+private fun TvEveningPlan.glanceEntries() = episodes.mapNotNull { it.item.toPlaylistEntry() }
+
+/** The plan from the episode picked in the glance on, so picking a later show skips the ones before it. */
+private fun TvEveningPlan.startingAt(startKey: String): TvEveningPlan =
+    copy(episodes = episodes.dropWhile { it.item.toPlaylistEntry()?.key != startKey }.ifEmpty { episodes })
 
 @Composable
 private fun TvEveningCard(

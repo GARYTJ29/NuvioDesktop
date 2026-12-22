@@ -990,6 +990,7 @@
     <string name="tv_evening_building">Building your playlist…</string>
     <string name="tv_evening_hours">%1$d h</string>
     <string name="tv_evening_started">TV Evening: %1$d episodes, about %2$d min</string>
+    <string name="tv_evening_summary">%1$d episodes, about %2$d min</string>
     <string name="playlist_title">My Playlist</string>
     <string name="playlist_message">Pick a title to start there, or drag to change the order.</string>
     <string name="playlist_card_hint">%1$d in your list</string>
