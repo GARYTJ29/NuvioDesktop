@@ -23,6 +23,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
+import com.nuvio.app.core.ui.ControllerModal
 import com.nuvio.app.core.ui.DialogButton
 import com.nuvio.app.core.ui.DialogButtons
 import androidx.compose.ui.text.font.FontWeight
@@ -129,26 +130,28 @@ private fun <T> TrackingPickerDialog(
 ) {
     val tokens = MaterialTheme.nuvio
     BasicAlertDialog(onDismissRequest = onDismiss, modifier = Modifier.platformTouchScroll()) {
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .widthIn(max = tokens.components.dialogMaxWidth),
-            shape = tokens.shapes.dialog,
-            color = tokens.colors.surfaceDialog,
-            border = BorderStroke(tokens.borders.thin, SurfaceEdge),
-        ) {
-            TrackingPickerContent(
-                title = title,
-                subtitle = subtitle,
-                selectedValue = selectedValue,
-                options = options,
-                isTablet = true,
-                onSelected = { value ->
-                    onSelected(value)
-                    onDismiss()
-                },
-                onDismiss = onDismiss,
-            )
+        ControllerModal(onDismissRequest = onDismiss) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = tokens.components.dialogMaxWidth),
+                shape = tokens.shapes.dialog,
+                color = tokens.colors.surfaceDialog,
+                border = BorderStroke(tokens.borders.thin, SurfaceEdge),
+            ) {
+                TrackingPickerContent(
+                    title = title,
+                    subtitle = subtitle,
+                    selectedValue = selectedValue,
+                    options = options,
+                    isTablet = true,
+                    onSelected = { value ->
+                        onSelected(value)
+                        onDismiss()
+                    },
+                    onDismiss = onDismiss,
+                )
+            }
         }
     }
 }

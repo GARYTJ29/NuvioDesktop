@@ -65,34 +65,39 @@ fun DialogSurface(
         modifier = Modifier.platformTouchScroll(),
         properties = properties,
     ) {
-        Surface(
-            modifier = modifier
-                .fillMaxWidth()
-                .widthIn(max = tokens.components.dialogMaxWidth),
-            shape = tokens.shapes.dialog,
-            color = tokens.colors.surfaceDialog,
-            contentColor = tokens.colors.textPrimary,
-            border = BorderStroke(tokens.borders.thin, SurfaceEdge),
+        ControllerModal(
+            onDismissRequest = onDismissRequest,
+            dismissOnBack = properties.dismissOnBackPress,
         ) {
-            Column(
-                modifier = Modifier.padding(tokens.spacing.dialogPadding),
-                verticalArrangement = Arrangement.spacedBy(tokens.spacing.listGap),
+            Surface(
+                modifier = modifier
+                    .fillMaxWidth()
+                    .widthIn(max = tokens.components.dialogMaxWidth),
+                shape = tokens.shapes.dialog,
+                color = tokens.colors.surfaceDialog,
+                contentColor = tokens.colors.textPrimary,
+                border = BorderStroke(tokens.borders.thin, SurfaceEdge),
             ) {
-                if (title != null) {
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleLarge,
-                        color = tokens.colors.textPrimary,
-                    )
+                Column(
+                    modifier = Modifier.padding(tokens.spacing.dialogPadding),
+                    verticalArrangement = Arrangement.spacedBy(tokens.spacing.listGap),
+                ) {
+                    if (title != null) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleLarge,
+                            color = tokens.colors.textPrimary,
+                        )
+                    }
+                    if (message != null) {
+                        Text(
+                            text = message,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = tokens.colors.textSecondary,
+                        )
+                    }
+                    content()
                 }
-                if (message != null) {
-                    Text(
-                        text = message,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = tokens.colors.textSecondary,
-                    )
-                }
-                content()
             }
         }
     }

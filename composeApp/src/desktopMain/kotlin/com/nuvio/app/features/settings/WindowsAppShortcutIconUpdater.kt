@@ -54,7 +54,13 @@ internal object WindowsAppShortcutIconUpdater {
                 Files.copy(input, iconFile, StandardCopyOption.REPLACE_EXISTING)
             } ?: return@runCatching
 
-            val shortcuts = shortcutPaths().filter(Files::isRegularFile).toList()
+            // Only this install's shortcuts: another Nuvio (an official release next to a dev build)
+            // has shortcuts with the same names, and an all-users one would also ask for admin.
+            val ownExe = currentExecutable() ?: return@runCatching
+            val candidates = shortcutPaths().filter(Files::isRegularFile).toList()
+            val targets = shortcutTargets(candidates)
+            val shortcuts = candidates.filter { shortcut -> targets[shortcut]?.let { isSameFile(it, ownExe) } == true }
+            if (shortcuts.isEmpty()) return@runCatching
             val elevatedRoots = listOfNotNull(
                 knownFolder("CommonDesktopDirectory"),
                 knownFolder("CommonPrograms"),
@@ -65,6 +71,45 @@ internal object WindowsAppShortcutIconUpdater {
             shortcuts.filterNot(elevated::contains).forEach { setShortcutIcon(it, iconFile) }
             if (elevated.isNotEmpty()) setShortcutIconsElevated(elevated, iconFile)
         }
+    }
+
+    /**
+     * The exe this process was started from. A packaged build runs the JVM inside its launcher
+     * (Nuvio.exe), so this is the file its shortcuts point to; a run from Gradle reports java.exe,
+     * which no Nuvio shortcut targets.
+     */
+    private fun currentExecutable(): Path? =
+        ProcessHandle.current().info().command().orElse(null)
+            ?.let { runCatching { Path.of(it).toAbsolutePath().normalize() }.getOrNull() }
+
+    private fun isSameFile(a: Path, b: Path): Boolean =
+        runCatching { Files.isSameFile(a, b) }.getOrElse {
+            a.toAbsolutePath().normalize().toString().equals(b.toAbsolutePath().normalize().toString(), ignoreCase = true)
+        }
+
+    /** Each shortcut's target, read in one PowerShell call. */
+    private fun shortcutTargets(shortcuts: List<Path>): Map<Path, Path> {
+        if (shortcuts.isEmpty()) return emptyMap()
+        return runCatching {
+            val dollar = '$'
+            val paths = shortcuts.joinToString(",") { "'${it.toString().replace("'", "''")}'" }
+            val script = listOf(
+                "${dollar}shell = New-Object -ComObject WScript.Shell",
+                "@(${paths}) | ForEach-Object { ${dollar}_ + '|' + ${dollar}shell.CreateShortcut(${dollar}_).TargetPath }",
+            ).joinToString("\n")
+            val process = ProcessBuilder(
+                "powershell.exe", "-WindowStyle", "Hidden", "-NoProfile", "-NonInteractive",
+                "-ExecutionPolicy", "Bypass", "-Command", script,
+            ).redirectErrorStream(true).start()
+            val output = process.inputStream.bufferedReader().use { it.readText() }
+            if (!process.waitFor(5, TimeUnit.SECONDS)) process.destroyForcibly()
+            val byName = shortcuts.associateBy { it.toString() }
+            output.lineSequence().mapNotNull { line ->
+                val shortcut = byName[line.substringBefore('|').trim()] ?: return@mapNotNull null
+                val target = line.substringAfter('|', "").trim().takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+                runCatching { shortcut to Path.of(target) }.getOrNull()
+            }.toMap()
+        }.getOrDefault(emptyMap())
     }
 
     private fun shortcutPaths(): Sequence<Path> = sequence {

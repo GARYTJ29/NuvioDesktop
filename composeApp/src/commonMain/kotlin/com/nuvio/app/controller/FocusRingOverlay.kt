@@ -12,9 +12,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -36,40 +39,67 @@ import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 
+/** The layer the main window's content reports into; modal layers stack above it. */
+internal object RootFocusRingLayer
+
+/**
+ * The focus ring layer the composition belongs to. A modal (dialog, sheet, menu) is drawn in its
+ * own window layer above the app, where the app's ring cannot be seen; it provides its own layer
+ * and draws its own ring (see [com.nuvio.app.core.ui.ControllerModal]).
+ */
+internal val LocalFocusRingLayer = staticCompositionLocalOf<Any> { RootFocusRingLayer }
+
 /** Where the ring should sit: an element's bounds in root coordinates and its outline. */
 internal data class FocusRingTarget(
     val owner: Any,
     val bounds: Rect,
     val shape: Shape,
+    val layer: Any = RootFocusRingLayer,
 )
 
 /**
  * The focused element reports itself here, and [FocusRingOverlay] draws one ring that glides between
  * them. The spatial engine's nodes and Compose-focused elements ([com.nuvio.app.core.ui.nuvioFocusBorder])
- * report into separate slots; the engine wins while one of its nodes is focused.
+ * report into separate slots; the engine wins while one of its nodes is focused. Each layer keeps its
+ * own targets, and only the topmost layer's ring is drawn: the element focused behind a dialog keeps
+ * its place and gets its ring back once the dialog closes.
  */
 internal object FocusRingRegistry {
-    var engineTarget by mutableStateOf<FocusRingTarget?>(null)
-        private set
-    var composeTarget by mutableStateOf<FocusRingTarget?>(null)
-        private set
+    private val engineTargets = mutableStateMapOf<Any, FocusRingTarget>()
+    private val composeTargets = mutableStateMapOf<Any, FocusRingTarget>()
+    private val layers = mutableStateListOf<Any>()
 
-    val current: FocusRingTarget? get() = engineTarget ?: composeTarget
+    /** The layer whose ring is shown. */
+    val topLayer: Any get() = layers.lastOrNull() ?: RootFocusRingLayer
+
+    fun current(layer: Any): FocusRingTarget? = engineTargets[layer] ?: composeTargets[layer]
+
+    fun pushLayer(layer: Any) {
+        layers.remove(layer)
+        layers.add(layer)
+    }
+
+    fun popLayer(layer: Any) {
+        layers.remove(layer)
+        engineTargets.remove(layer)
+        composeTargets.remove(layer)
+    }
 
     fun reportEngine(target: FocusRingTarget) {
-        if (engineTarget != target) engineTarget = target
+        if (engineTargets[target.layer] != target) engineTargets[target.layer] = target
     }
 
-    fun clearEngine(owner: Any) {
-        if (engineTarget?.owner === owner) engineTarget = null
-    }
+    fun clearEngine(owner: Any) = engineTargets.removeOwner(owner)
 
     fun reportCompose(target: FocusRingTarget) {
-        if (composeTarget != target) composeTarget = target
+        if (composeTargets[target.layer] != target) composeTargets[target.layer] = target
     }
 
-    fun clearCompose(owner: Any) {
-        if (composeTarget?.owner === owner) composeTarget = null
+    fun clearCompose(owner: Any) = composeTargets.removeOwner(owner)
+
+    private fun MutableMap<Any, FocusRingTarget>.removeOwner(owner: Any) {
+        val layer = entries.firstOrNull { it.value.owner === owner }?.key ?: return
+        remove(layer)
     }
 }
 
@@ -86,13 +116,20 @@ private val FocusRingGlide = spring<Float>(
  * same element moves (a list scrolling under it) it follows exactly.
  */
 @Composable
-fun BoxScope.FocusRingOverlay() {
+fun BoxScope.FocusRingOverlay() = FocusRingOverlay(layer = RootFocusRingLayer, fallback = null)
+
+/**
+ * The ring of one layer, shown while that layer is the topmost. [fallback] is used when nothing in
+ * the layer reported a target (a focused control without [com.nuvio.app.core.ui.nuvioFocusBorder]).
+ */
+@Composable
+internal fun BoxScope.FocusRingOverlay(layer: Any, fallback: FocusRingTarget?) {
     val navigating by ControllerManager.isNavigationActive.collectAsState()
     val palette = MaterialTheme.themePalette
     val ringGradient = palette.accentGradient
     val ringColor = palette.focusRing
-    val target = FocusRingRegistry.current
-    val visible = navigating && target != null
+    val target = FocusRingRegistry.current(layer) ?: fallback
+    val visible = navigating && target != null && FocusRingRegistry.topLayer === layer
     val alpha by animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
         animationSpec = tween(durationMillis = 160),

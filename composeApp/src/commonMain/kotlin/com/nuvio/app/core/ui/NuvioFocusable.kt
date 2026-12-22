@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.nuvio.app.controller.FocusRingRegistry
 import com.nuvio.app.controller.FocusRingTarget
+import com.nuvio.app.controller.LocalFocusRingLayer
 import com.nuvio.app.isDesktop
 import kotlin.concurrent.Volatile
 
@@ -65,6 +66,7 @@ private fun Modifier.focusRingReporter(
     focusedOverride: Boolean?,
 ): Modifier = composed {
     val owner = remember { Any() }
+    val layer = LocalFocusRingLayer.current
     var selfFocused by remember { mutableStateOf(false) }
     var bounds by remember { mutableStateOf(Rect.Zero) }
     val latestShape by rememberUpdatedState(shape)
@@ -72,7 +74,7 @@ private fun Modifier.focusRingReporter(
     val latestFocused by rememberUpdatedState(focused)
     fun report() {
         if (latestFocused && bounds.width > 0f && bounds.height > 0f) {
-            FocusRingRegistry.reportCompose(FocusRingTarget(owner, bounds, latestShape))
+            FocusRingRegistry.reportCompose(FocusRingTarget(owner, bounds, latestShape, layer))
         } else {
             FocusRingRegistry.clearCompose(owner)
         }

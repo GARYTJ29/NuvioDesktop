@@ -115,6 +115,13 @@ private fun FocusManager.moveSpatialFocus(direction: ControllerDirection): Boole
         ControllerDirection.Up -> FocusDirection.Up
         ControllerDirection.Down -> FocusDirection.Down
     }
+    if (this === ComposePopupFocus.active) {
+        // A dialog, sheet or menu: focus stays inside it. When it holds no focus yet (opened with
+        // the mouse), the first press lands on its first control. The root's route seeding below
+        // must never run here: it would clear the popup's focus.
+        if (ComposePopupFocus.activeNeedsFocus) return moveFocus(FocusDirection.Next)
+        return moveFocus(composeDirection)
+    }
     if (moveFocus(composeDirection)) return true
 
     // Nothing holds Compose focus (e.g. the spatial ring was cleared when a Compose-driven route

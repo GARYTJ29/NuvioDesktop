@@ -28,6 +28,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.nuvio.app.core.ui.ControllerModal
 import com.nuvio.app.core.ui.DialogButton
 import com.nuvio.app.core.ui.DialogButtons
 import com.nuvio.app.core.ui.NuvioBottomSheetDivider
@@ -123,23 +124,25 @@ private fun MdbListLibraryListsDialog(
 ) {
     val tokens = MaterialTheme.nuvio
     BasicAlertDialog(onDismissRequest = onDismiss, modifier = Modifier.platformTouchScroll()) {
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .widthIn(max = tokens.components.dialogMaxWidth),
-            shape = tokens.shapes.dialog,
-            color = tokens.colors.surfaceDialog,
-            border = BorderStroke(tokens.borders.thin, SurfaceEdge),
-        ) {
-            MdbListLibraryListsContent(
-                options = options,
-                isLoading = isLoading,
-                pendingKey = pendingKey,
-                errorMessage = errorMessage,
-                isTablet = true,
-                onToggle = onToggle,
-                onDismiss = onDismiss,
-            )
+        ControllerModal(onDismissRequest = onDismiss) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = tokens.components.dialogMaxWidth),
+                shape = tokens.shapes.dialog,
+                color = tokens.colors.surfaceDialog,
+                border = BorderStroke(tokens.borders.thin, SurfaceEdge),
+            ) {
+                MdbListLibraryListsContent(
+                    options = options,
+                    isLoading = isLoading,
+                    pendingKey = pendingKey,
+                    errorMessage = errorMessage,
+                    isTablet = true,
+                    onToggle = onToggle,
+                    onDismiss = onDismiss,
+                )
+            }
         }
     }
 }

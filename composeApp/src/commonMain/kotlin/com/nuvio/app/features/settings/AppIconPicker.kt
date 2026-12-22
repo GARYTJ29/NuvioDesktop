@@ -48,6 +48,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.nuvio.app.core.ui.ControllerModal
 import com.nuvio.app.core.ui.NuvioLoadingIndicator
 import com.nuvio.app.core.ui.NuvioModalBottomSheet
 import com.nuvio.app.core.ui.NuvioStatusModal
@@ -157,19 +158,21 @@ private fun AppIconPickerDialog(
 ) {
     val tokens = MaterialTheme.nuvio
     BasicAlertDialog(onDismissRequest = onDismiss, modifier = Modifier.platformTouchScroll()) {
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .widthIn(max = tokens.components.dialogMaxWidth),
-            shape = tokens.shapes.dialog,
-            color = tokens.colors.surfaceDialog,
-            border = BorderStroke(tokens.borders.thin, SurfaceEdge),
-        ) {
-            AppIconPickerContent(
-                state = state,
+        ControllerModal(onDismissRequest = onDismiss) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = tokens.components.dialogMaxWidth),
+                shape = tokens.shapes.dialog,
+                color = tokens.colors.surfaceDialog,
+                border = BorderStroke(tokens.borders.thin, SurfaceEdge),
+            ) {
+                AppIconPickerContent(
+                    state = state,
                     columns = 3,
-                onSelected = onSelected,
-            )
+                    onSelected = onSelected,
+                )
+            }
         }
     }
 }

@@ -2,6 +2,7 @@ package com.nuvio.app.features.gamepad
 
 import com.nuvio.app.controller.ControllerDirection
 import com.nuvio.app.controller.ControllerEvent
+import com.nuvio.app.controller.ControllerFocusEngine
 import com.nuvio.app.controller.ControllerManager
 import com.nuvio.app.controller.XboxButton
 import com.nuvio.app.core.input.AppNavigationBridge
@@ -137,8 +138,9 @@ internal object GamepadRouter {
         return { activityListeners.remove(listener) }
     }
 
+    // A dialog opened over the player (Compose modal) takes the pad instead of the player behind it.
     private fun activePlayer(): GamepadInputHandler? =
-        playerHandler?.takeUnless { DesktopPlayerPictureInPicture.isEnabled }
+        playerHandler?.takeUnless { DesktopPlayerPictureInPicture.isEnabled || ControllerFocusEngine.hasComposeModal }
 
     // ------------------------------------------------------------ poller thread
 

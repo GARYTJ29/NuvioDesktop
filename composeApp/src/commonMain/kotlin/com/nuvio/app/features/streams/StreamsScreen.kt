@@ -8,6 +8,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.hoverable
+import com.nuvio.app.core.ui.ControllerModal
 import com.nuvio.app.core.ui.nuvioDesktopDragScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -1499,7 +1500,10 @@ private fun DesktopStreamActionsMenu(
         onDismissRequest = onDismiss,
         properties = PopupProperties(focusable = true),
     ) {
-        menuContent(Modifier)
+        // Opened with the mouse; a controller picked up afterwards must stay in the menu.
+        ControllerModal(onDismissRequest = onDismiss) {
+            menuContent(Modifier)
+        }
     }
 }
 

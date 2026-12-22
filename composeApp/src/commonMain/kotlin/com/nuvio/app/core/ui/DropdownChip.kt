@@ -132,89 +132,96 @@ fun NuvioDropdownChip(
                 containerColor = tokens.colors.surfacePopover,
                 shape = tokens.shapes.compactCard,
             ) {
-                // Controller: the open menu is one overlay stop. Up/Down move a highlight (the
-                // menu scrolls to it), A picks it, B closes the menu. Options scrolled out of the
-                // menu have no on-screen bounds, so they cannot be engine stops of their own.
-                var highlighted by remember(isSheetVisible) {
-                    mutableIntStateOf(options.indexOfFirst { it.key == selectedKey }.coerceAtLeast(0))
-                }
-                val itemRequesters = remember(options.size) { List(options.size) { BringIntoViewRequester() } }
-                val menuFocusId = "${controllerFocusId}_menu"
-                val menuFocused = controllerDriven && isControllerNodeFocused(menuFocusId)
-                if (controllerDriven && isSheetVisible) {
-                    RegisterControllerHandler(
-                        key = menuFocusId,
-                        onBack = {
-                            isSheetVisible = false
-                            true
-                        },
-                        onBumperLeft = { true },
-                        onBumperRight = { true },
-                    )
-                    LaunchedEffect(highlighted) {
-                        itemRequesters.getOrNull(highlighted)?.bringIntoView()
+                // The menu is a modal: nothing behind it moves while it is open, and B/Esc close it.
+                ControllerModal(
+                    onDismissRequest = { isSheetVisible = false },
+                    // Engine-driven, the menu is one overlay stop with its own highlight.
+                    seedFocus = !controllerDriven,
+                ) {
+                    // Controller: the open menu is one overlay stop. Up/Down move a highlight (the
+                    // menu scrolls to it), A picks it, B closes the menu. Options scrolled out of the
+                    // menu have no on-screen bounds, so they cannot be engine stops of their own.
+                    var highlighted by remember(isSheetVisible) {
+                        mutableIntStateOf(options.indexOfFirst { it.key == selectedKey }.coerceAtLeast(0))
                     }
-                }
-                Column(
-                    modifier = if (controllerDriven) {
-                        Modifier.controllerFocusable(
-                            id = menuFocusId,
-                            zone = ControllerFocusZone.Overlay,
-                            hideFocusRing = true,
-                            selectLabel = "Select",
-                            onMoveUp = {
-                                highlighted = (highlighted - 1).coerceAtLeast(0)
+                    val itemRequesters = remember(options.size) { List(options.size) { BringIntoViewRequester() } }
+                    val menuFocusId = "${controllerFocusId}_menu"
+                    val menuFocused = controllerDriven && isControllerNodeFocused(menuFocusId)
+                    if (controllerDriven && isSheetVisible) {
+                        RegisterControllerHandler(
+                            key = menuFocusId,
+                            onBack = {
+                                isSheetVisible = false
                                 true
                             },
-                            onMoveDown = {
-                                highlighted = (highlighted + 1).coerceAtMost(options.lastIndex)
-                                true
+                            onBumperLeft = { true },
+                            onBumperRight = { true },
+                        )
+                        LaunchedEffect(highlighted) {
+                            itemRequesters.getOrNull(highlighted)?.bringIntoView()
+                        }
+                    }
+                    Column(
+                        modifier = if (controllerDriven) {
+                            Modifier.controllerFocusable(
+                                id = menuFocusId,
+                                zone = ControllerFocusZone.Overlay,
+                                hideFocusRing = true,
+                                selectLabel = "Select",
+                                onMoveUp = {
+                                    highlighted = (highlighted - 1).coerceAtLeast(0)
+                                    true
+                                },
+                                onMoveDown = {
+                                    highlighted = (highlighted + 1).coerceAtMost(options.lastIndex)
+                                    true
+                                },
+                                onMoveLeft = { true },
+                                onMoveRight = { true },
+                                onSelect = {
+                                    options.getOrNull(highlighted)?.let(onSelected)
+                                    isSheetVisible = false
+                                },
+                            )
+                        } else {
+                            Modifier
+                        },
+                    ) {
+                    options.forEachIndexed { index, option ->
+                        DropdownMenuItem(
+                            modifier = Modifier
+                                .bringIntoViewRequester(itemRequesters[index])
+                                .then(
+                                    if (menuFocused && index == highlighted) {
+                                        Modifier.background(tokens.colors.textPrimary.copy(alpha = 0.14f))
+                                    } else {
+                                        Modifier
+                                    },
+                                ),
+                            text = {
+                                Text(
+                                    text = option.label,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             },
-                            onMoveLeft = { true },
-                            onMoveRight = { true },
-                            onSelect = {
-                                options.getOrNull(highlighted)?.let(onSelected)
+                            trailingIcon = {
+                                if (option.key == selectedKey) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = null,
+                                        tint = tokens.colors.accent,
+                                        modifier = Modifier.size(tokens.icons.md),
+                                    )
+                                }
+                            },
+                            onClick = {
+                                onSelected(option)
                                 isSheetVisible = false
                             },
                         )
-                    } else {
-                        Modifier
-                    },
-                ) {
-                options.forEachIndexed { index, option ->
-                    DropdownMenuItem(
-                        modifier = Modifier
-                            .bringIntoViewRequester(itemRequesters[index])
-                            .then(
-                                if (menuFocused && index == highlighted) {
-                                    Modifier.background(tokens.colors.textPrimary.copy(alpha = 0.14f))
-                                } else {
-                                    Modifier
-                                },
-                            ),
-                        text = {
-                            Text(
-                                text = option.label,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        },
-                        trailingIcon = {
-                            if (option.key == selectedKey) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Check,
-                                    contentDescription = null,
-                                    tint = tokens.colors.accent,
-                                    modifier = Modifier.size(tokens.icons.md),
-                                )
-                            }
-                        },
-                        onClick = {
-                            onSelected(option)
-                            isSheetVisible = false
-                        },
-                    )
-                }
+                    }
+                    }
                 }
             }
         }

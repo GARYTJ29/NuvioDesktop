@@ -343,6 +343,95 @@ object ControllerFocusEngine {
         }
     }
 
+    private class ComposeModal(val token: Any, val onBack: () -> Unit)
+
+    /**
+     * Compose modals open now, topmost last: dialogs, sheets and menus that sit in their own window
+     * layer with their own focus owner (see com.nuvio.app.core.ui.ControllerModal). While one is
+     * open the screen behind takes no input. Directions and A move and press Compose focus inside
+     * the modal (through the platform focus bridge), B closes the topmost modal, and every other
+     * button is swallowed so it cannot switch tabs, scroll or open search behind it. Engine overlay
+     * stops inside a modal (sheet action rows, dropdown options) still work as before.
+     *
+     * Written on the UI thread, read on the controller thread: the list is replaced, never mutated.
+     */
+    @Volatile
+    private var composeModals: List<ComposeModal> = emptyList()
+
+    /** The engine stop that was focused when the first modal opened, refocused when the last closes. */
+    private var focusBeforeComposeModal: String? = null
+
+    /** True while a Compose modal (dialog, sheet, menu) is open. */
+    val hasComposeModal: Boolean get() = composeModals.isNotEmpty()
+
+    /** Called by a modal when it enters composition (UI thread). [onBack] closes it, for B. */
+    fun pushComposeModal(token: Any, onBack: () -> Unit) {
+        val wasOpen = composeModals.isNotEmpty()
+        composeModals = composeModals.filterNot { it.token === token } + ComposeModal(token, onBack)
+        if (wasOpen) return
+        // The ring must not stay on the item behind the modal; remember it for when the modal closes.
+        val current = _focusedNodeId.value?.let { nodes[it] }
+        if (current != null && current.zone != ControllerFocusZone.Overlay) {
+            focusBeforeComposeModal = current.id
+            _focusedNodeId.value = null
+            _focusedNodeSnapshot.value = null
+        }
+    }
+
+    /** Called by a modal when it leaves composition (UI thread). */
+    fun popComposeModal(token: Any) {
+        if (composeModals.none { it.token === token }) return
+        composeModals = composeModals.filterNot { it.token === token }
+        if (composeModals.isNotEmpty()) return
+        val restoreId = focusBeforeComposeModal
+        focusBeforeComposeModal = null
+        if (_focusedNodeId.value != null || composeOwnsFocus) return
+        if (deferNavigationToCompose) {
+            // Compose drives this route: Compose focus behind the modal never moved, follow it again.
+            composeFocusedNodeId?.let { nodes[it] }?.takeIf { it.isVisibleAndValid }?.let { held ->
+                _focusedNodeId.value = held.id
+                _focusedNodeSnapshot.value = held.toSnapshot()
+            }
+            return
+        }
+        val restored = restoreId?.let { nodes[it] }?.takeIf { it.isVisibleAndValid }
+        if (restored != null) {
+            isInternalCleanupFocus = true
+            try {
+                focusNodeInternal(restored, triggerScroll = false)
+            } finally {
+                isInternalCleanupFocus = false
+            }
+        } else if (ControllerManager.isNavigationActive.value) {
+            ensureValidFocus()
+        }
+    }
+
+    /** True while one of the engine's overlay stops (sheet row, dropdown option) holds focus. */
+    fun hasFocusedOverlayStop(): Boolean =
+        _focusedNodeId.value?.let { nodes[it] }?.takeIf { it.isVisibleAndValid }?.zone == ControllerFocusZone.Overlay
+
+    /** A stop behind an open Compose modal; it may not take focus until the modal closes. */
+    private fun ControllerFocusNode.isBehindComposeModal(): Boolean =
+        composeModals.isNotEmpty() && zone != ControllerFocusZone.Overlay
+
+    /** B while a Compose modal is open: hides the on-screen keyboard first, else closes the modal. */
+    private fun dismissTopComposeModal(): Boolean {
+        val top = composeModals.lastOrNull() ?: return false
+        ControllerSoundPlayer.playBack()
+        if (PlatformVirtualKeyboard.isKeyboardActive) {
+            PlatformVirtualKeyboard.hide()
+            return true
+        }
+        runCatching {
+            runOnUiThreadBlocking {
+                top.onBack()
+                true
+            }
+        }
+        return true
+    }
+
     /**
      * On routes Compose drives (details, streams, settings) Compose focus is the selection. The
      * engine only follows it, so the ring, the focus scale and X (Options) apply to the element the
@@ -350,7 +439,7 @@ object ControllerFocusEngine {
      * the row scrolled), and its ring, drawn in preference to Compose's, stayed stuck on that card.
      */
     private fun mirrorComposeFocus(node: ControllerFocusNode, focused: Boolean) {
-        if (hasActiveOverlay()) return
+        if (hasActiveOverlay() || node.isBehindComposeModal()) return
         if (focused) {
             if (!node.isVisibleAndValid || _focusedNodeId.value == node.id) return
             _focusedNodeId.value = node.id
@@ -387,7 +476,8 @@ object ControllerFocusEngine {
      * and does what it did before hand-offs existed (Up opens the sidebar).
      */
     fun onComposeNavigationResult(direction: ControllerDirection, moved: Boolean) {
-        if (!composeOwnsFocus) return
+        // The move happened inside a dialog or sheet; the screen behind it must not react.
+        if (!composeOwnsFocus || composeModals.isNotEmpty()) return
         if (moved) {
             awaitingFirstComposeMove = false
             return
@@ -878,6 +968,8 @@ object ControllerFocusEngine {
      * reaches the last focusable element but the page still has content below/above it.
      */
     fun scrollActivePage(down: Boolean): Boolean {
+        // The registered scrollables belong to the screen behind an open dialog or sheet.
+        if (composeModals.isNotEmpty()) return false
         val entry = getActiveScrollable() ?: return false
         val listState = entry.lazyListState
         val gridState = entry.lazyGridState
@@ -1055,9 +1147,16 @@ object ControllerFocusEngine {
         suppressHorizontalScroll: Boolean = false,
         direction: ControllerDirection? = null,
     ) {
+        // Nothing behind an open dialog or sheet takes focus; it becomes the stop to return to.
+        if (node.isBehindComposeModal()) {
+            focusBeforeComposeModal = node.id
+            return
+        }
         // On Compose-driven routes the engine must not draw its ring at all: Compose owns focus.
         // A stale ring here made the details rails look frozen while Compose moved its own focus.
-        if (deferNavigationToCompose) {
+        // Overlay stops (episode options, sheet action rows) are the exception: handleEvent routes
+        // input to them on these routes too, and without focus they could never be pressed.
+        if (deferNavigationToCompose && node.zone != ControllerFocusZone.Overlay) {
             _focusedNodeId.value = null
             _focusedNodeSnapshot.value = null
             return
@@ -1625,8 +1724,35 @@ object ControllerFocusEngine {
         }
     }
     fun handleEvent(event: ControllerEvent): Boolean {
-        // If native player is active and handles the event directly, delegate first
         val overlayNodes = nodes.values.filter { it.zone == ControllerFocusZone.Overlay && it.isVisibleAndValid }
+
+        // A dialog, sheet or menu is open: it owns all input (see composeModals).
+        if (composeModals.isNotEmpty()) {
+            if (event is ControllerEvent.ButtonPressed && event.button == XboxButton.B) {
+                return dismissTopComposeModal()
+            }
+            // Its own engine stops (sheet action rows, dropdown options) are driven below as before.
+            if (overlayNodes.isEmpty()) {
+                return when (event) {
+                    // Unhandled: the focus bridge moves and presses Compose focus inside the modal.
+                    is ControllerEvent.Navigate -> false
+                    is ControllerEvent.ButtonPressed -> when (event.button) {
+                        XboxButton.A,
+                        XboxButton.DPadUp,
+                        XboxButton.DPadDown,
+                        XboxButton.DPadLeft,
+                        XboxButton.DPadRight,
+                        -> false
+                        else -> true
+                    }
+                    is ControllerEvent.ButtonReleased -> false
+                    // The right stick would scroll the page behind the modal.
+                    is ControllerEvent.AnalogScroll -> true
+                }
+            }
+        }
+
+        // If native player is active and handles the event directly, delegate first
         if (overlayNodes.isEmpty()) {
             val playerHandler = customPlayerEventHandler
             if (playerHandler != null && playerHandler(event)) {
@@ -3059,6 +3185,7 @@ fun Modifier.controllerFocusable(
     // The ring itself is drawn once, above everything, by FocusRingOverlay; the focused node only
     // reports where it is. Its bounds are scaled the way its graphicsLayer scales it.
     val ringOwner = remember { Any() }
+    val ringLayer = LocalFocusRingLayer.current
     val ringShape = shape ?: RoundedCornerShape(cornerRadius)
     val showsRing = isFocused && !hideFocusRing
     val latestShowsRing by rememberUpdatedState(showsRing)
@@ -3069,7 +3196,12 @@ fun Modifier.controllerFocusable(
         val halfW = unclipped.width * effectiveFocusScale / 2f
         val halfH = unclipped.height * effectiveFocusScale / 2f
         FocusRingRegistry.reportEngine(
-            FocusRingTarget(ringOwner, Rect(c.x - halfW, c.y - halfH, c.x + halfW, c.y + halfH), latestRingShape),
+            FocusRingTarget(
+                ringOwner,
+                Rect(c.x - halfW, c.y - halfH, c.x + halfW, c.y + halfH),
+                latestRingShape,
+                ringLayer,
+            ),
         )
     }
     LaunchedEffect(showsRing, ringShape) {

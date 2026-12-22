@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -50,8 +51,12 @@ fun Menu(
         tonalElevation = tokens.elevation.flat,
         shadowElevation = tokens.elevation.overlay,
         border = BorderStroke(tokens.borders.thin, SurfaceEdge),
-        content = content,
-    )
+    ) {
+        // Controller and keyboard stay in the menu while it is open; B/Esc close it.
+        ControllerModal(onDismissRequest = onDismissRequest) {
+            Column(content = content)
+        }
+    }
 }
 
 @Composable
