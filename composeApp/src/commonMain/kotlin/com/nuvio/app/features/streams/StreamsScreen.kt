@@ -1236,7 +1236,7 @@ private data class StreamActionsTarget(
 )
 
 private fun StreamItem.hasStreamActions(): Boolean =
-    playableDirectUrl != null || shouldOpenExternally || isAddonDebridCandidate
+    playableDirectUrl != null || shouldOpenExternally || isAddonDebridCandidate || needsServerPreparation
 
 private class FocusedStreamCard(
     val stream: StreamItem,

@@ -82,7 +82,7 @@ internal fun LibrarySavedControls(
                 .horizontalScroll(filterRowScrollState),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (layoutMode == LibraryLayoutMode.VERTICAL && sourceMode.isRemoteTrackingSource) {
+            if (layoutMode == LibraryLayoutMode.VERTICAL) {
                 val selectedSection = verticalProjection.availableSections
                     .firstOrNull { section -> section.type == verticalProjection.selectedSectionKey }
                 NuvioDropdownChip(
