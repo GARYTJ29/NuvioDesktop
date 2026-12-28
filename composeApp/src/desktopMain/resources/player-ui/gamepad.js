@@ -396,7 +396,7 @@
       switch (name) {
         case "UP": moveFrameGenMenuFocus(-1); return;
         case "DOWN": moveFrameGenMenuFocus(1); return;
-        case "A": case "START": activateFrameGenMenuFocus(); if (navMode) restoreNavFocus(); return;
+        case "A": case "START": activateFrameGenMenuFocus(); if (navMode && !isFrameGenMenuOpen()) restoreNavFocus(); return;
         case "B": case "BACK": case "X": closeFrameGenMenu(); if (navMode) restoreNavFocus(); return;
         default: return;
       }

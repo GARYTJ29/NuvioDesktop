@@ -568,16 +568,32 @@ bool unifiedMemoryGpu() {
     return unified;
 }
 
-// ---- DLSS frame generation (libmpv's vf_dlssfg + nuvio_fg.dll) ----
-// The filter, its bridge (nuvio_fg.dll) and NVIDIA's runtime (nvngx_dlssg.dll)
-// ship next to this DLL. Frame generation is offered only when both files are
-// there and the machine has an NVIDIA GPU; whether DLSS-G actually runs (RTX
-// 40+, driver, HAGS) is reported by the filter once it starts.
+// ---- Frame generation (libmpv's vf_dlssfg + nuvio_fg.dll) ----
+// The bridge (nuvio_fg.dll) runs one of two NVIDIA runtimes: DLSS (one file,
+// nvngx_dlssg.dll) or VFG, made for video (the nvidia-vfg folder). Neither ships
+// with the app, so a method is offered only when its files are there and the
+// machine has an NVIDIA GPU, and without any the whole feature stays hidden.
+// Whether it actually runs (RTX 40+, driver, HAGS) is reported by the filter
+// once it starts.
 constexpr uint32_t kNvidiaVendorId = 0x10DE;
 constexpr int kMaxFrameGenerationMultiplier = 4;
 
 // Multiplier the next player starts with (0 = off), set from Kotlin.
 std::atomic<int> gFrameGenerationPreference{0};
+
+// How the frames are made. The numbers are stored by the app and used by
+// player-ui/controls.js and FrameGenerationSettings.kt.
+enum FrameGenerationMethod {
+    kFrameGenerationAuto = -1,  // never chosen
+    kFrameGenerationDlss = 0,
+    kFrameGenerationVfgLow = 1,
+    kFrameGenerationVfgMedium = 2,
+    kFrameGenerationVfgHigh = 3,
+};
+constexpr int kFrameGenerationHasDlss = 1, kFrameGenerationHasVfg = 2;
+constexpr int kFrameGenerationAntiFlicker = 1, kFrameGenerationEdgeRepair = 2;
+std::atomic<int> gFrameGenerationMethod{kFrameGenerationAuto};
+std::atomic<int> gFrameGenerationOptions{0};
 
 int clampFrameGenerationMultiplier(int multiplier) {
     if (multiplier < 2) return 0;
@@ -644,12 +660,12 @@ std::wstring executableDirectory() {
     return separator == std::wstring::npos ? std::wstring() : path.substr(0, separator);
 }
 
-// Folder holding NVIDIA's nvngx_dlssg.dll, or empty when it isn't installed.
-// It is not bundled in the app jar: scripts\build.bat copies it next to
-// NuvioDesktop.exe, while this DLL runs from the extracted runtime cache.
-// A copy next to this DLL (a local build that dropped it into
+// Folders holding NVIDIA's files, or empty when they aren't installed. They
+// are not bundled in the app jar: scripts\build.bat and Get-NVIDIA-FrameGen.cmd
+// put them next to NuvioDesktop.exe, while this DLL runs from the extracted
+// runtime cache. A copy next to this DLL (a local build that dropped it into
 // native\windows\runtime) wins.
-std::wstring frameGenerationRuntimeDirectory() {
+std::wstring dlssRuntimeDirectory() {
     static const std::wstring directory = []() {
         for (const std::wstring &candidate : {moduleDirectory(), executableDirectory()}) {
             if (!candidate.empty() && fileExists(candidate + L"\\nvngx_dlssg.dll")) return candidate;
@@ -659,14 +675,55 @@ std::wstring frameGenerationRuntimeDirectory() {
     return directory;
 }
 
-// Both DLLs present and an NVIDIA GPU: only then does the player show the FG button.
-bool frameGenerationAvailable() {
-    static const bool available = []() {
-        return fileExists(frameGenerationBridgePath()) &&
-            !frameGenerationRuntimeDirectory().empty() &&
-            dxgiAdapterInfo().anyNvidia;
+std::wstring vfgRuntimeDirectory() {
+    static const std::wstring directory = []() {
+        for (const std::wstring &parent : {moduleDirectory(), executableDirectory()}) {
+            if (parent.empty()) continue;
+            std::wstring candidate = parent + L"\\nvidia-vfg";
+            bool complete = true;
+            for (const wchar_t *name : {L"cudart64_12.dll", L"NVCVImage.dll", L"nvngxruntime.dll",
+                                        L"NVVideoEffects.dll", L"nvVFXVideoFrameGeneration.dll"}) {
+                complete = complete && fileExists(candidate + L"\\" + name);
+            }
+            if (complete) return candidate;
+        }
+        return std::wstring();
     }();
-    return available;
+    return directory;
+}
+
+// Methods this install can offer. 0 hides everything about frame generation.
+int frameGenerationMethods() {
+    static const int methods = []() {
+        int found = (dlssRuntimeDirectory().empty() ? 0 : kFrameGenerationHasDlss) |
+            (vfgRuntimeDirectory().empty() ? 0 : kFrameGenerationHasVfg);
+        if (found == 0 || !fileExists(frameGenerationBridgePath()) || !dxgiAdapterInfo().anyNvidia) return 0;
+        return found;
+    }();
+    return methods;
+}
+
+// The wanted method, or the closest one whose files are installed. VFG Medium
+// is the default: DLSS works from a game's motion data, which video lacks, and
+// ghosts when the camera pans.
+int resolveFrameGenerationMethod(int wanted) {
+    int methods = frameGenerationMethods();
+    bool wantsVfg = wanted != kFrameGenerationDlss;
+    if (wantsVfg && !(methods & kFrameGenerationHasVfg)) return kFrameGenerationDlss;
+    if (!wantsVfg && !(methods & kFrameGenerationHasDlss)) return kFrameGenerationVfgMedium;
+    if (wanted < kFrameGenerationDlss || wanted > kFrameGenerationVfgHigh) return kFrameGenerationVfgMedium;
+    return wanted;
+}
+
+// The bridge takes its options behind the folder (see stremio_fg.h in MPVKit).
+std::wstring frameGenerationRuntimeSpec(int method, int options) {
+    std::wstring spec = method == kFrameGenerationDlss ? dlssRuntimeDirectory() + L"|backend=dlss"
+                                                       : vfgRuntimeDirectory() + L"|backend=vfg";
+    if (method == kFrameGenerationVfgLow) spec += L";quality=low";
+    if (method == kFrameGenerationVfgHigh) spec += L";quality=high";
+    if (options & kFrameGenerationAntiFlicker) spec += L";antiflicker=1";
+    if (options & kFrameGenerationEdgeRepair) spec += L";edges=1";
+    return spec;
 }
 
 struct MpvApi {
@@ -1729,6 +1786,10 @@ private:
     int fgActive = 0;
     std::string fgStatus = "off";
     std::string fgReason;
+    std::string fgBridgeReason;  // the bridge's own words, logged just before the filter gives up
+    int fgMethod = kFrameGenerationDlss;
+    int fgOptions = 0;
+    bool fgSlow = false;  // the GPU can't keep up
     // mpv renders through D3D11 on the NVIDIA GPU with d3d11va frames.
     bool nvidiaPipeline = false;
     std::atomic_bool rtxSourceIsSdr = false;
@@ -2248,7 +2309,11 @@ private:
         decoderPriorityValue = decoderPriority;
         {
             std::lock_guard<std::mutex> lock(fgMutex);
-            fgAvailable = frameGenerationAvailable();
+            fgAvailable = frameGenerationMethods() != 0;
+            fgMethod = resolveFrameGenerationMethod(gFrameGenerationMethod.load());
+            fgOptions = gFrameGenerationOptions.load();
+            fgSlow = false;
+            fgBridgeReason.clear();
             fgMultiplier = fgAvailable ? clampFrameGenerationMultiplier(gFrameGenerationPreference.load()) : 0;
             fgActive = 0;
             fgStatus = fgMultiplier > 0 ? "starting" : "off";
@@ -2501,6 +2566,14 @@ private:
             setFrameGeneration((int)std::llround(value));
             return;
         }
+        if (type == "setFrameGenerationMethod") {
+            setFrameGenerationMethod((int)std::llround(value));
+            return;
+        }
+        if (type == "setFrameGenerationOptions") {
+            setFrameGenerationOptions((int)std::llround(value));
+            return;
+        }
         if (type == "selectSubtitleTrack") {
             selectSubtitleTrackId((int)std::llround(value));
             syncControls();
@@ -2652,14 +2725,15 @@ private:
     // NV12/P010 frames, and d3d11vpp's RTX output is RGB.
     std::string composedVideoFilter(const std::string &rtxFilter) {
         int multiplier = 0;
+        std::string runtimeDir;
         {
             std::lock_guard<std::mutex> lock(fgMutex);
             multiplier = fgStatus == "failed" ? 0 : fgMultiplier;
+            if (multiplier > 0) runtimeDir = toUtf8(frameGenerationRuntimeSpec(fgMethod, fgOptions));
         }
         if (multiplier <= 0) return rtxFilter;
         // %<bytes>% quotes the paths, which hold ':' and '\'.
         std::string bridge = toUtf8(frameGenerationBridgePath());
-        std::string runtimeDir = toUtf8(frameGenerationRuntimeDirectory());
         std::string frameGeneration = "@nuviofg:dlssfg=multiplier=" + std::to_string(multiplier) +
             ":bridge=%" + std::to_string(bridge.size()) + "%" + bridge +
             ":runtime-dir=%" + std::to_string(runtimeDir.size()) + "%" + runtimeDir;
@@ -2755,15 +2829,50 @@ private:
             std::lock_guard<std::mutex> lock(fgMutex);
             if (!fgAvailable) multiplier = 0;
             fgMultiplier = multiplier;
-            fgActive = 0;
-            fgStatus = multiplier > 0 ? "starting" : "off";
-            fgReason.clear();
+            restartFrameGenerationLocked();
         }
         gFrameGenerationPreference.store(multiplier);
         if (multiplier > 0) ensureNvidiaPipeline();
         applyVideoFilter();
         pushFrameGenerationState();
         sendPlayerEvent("frameGenerationChanged", multiplier);
+    }
+
+    // Holding fgMutex; the changed filter string then makes mpv rebuild the filter.
+    void restartFrameGenerationLocked() {
+        fgActive = 0;
+        fgSlow = false;
+        fgStatus = fgMultiplier > 0 ? "starting" : "off";
+        fgReason.clear();
+        fgBridgeReason.clear();
+    }
+
+    void setFrameGenerationMethod(int requested) {
+        int method = resolveFrameGenerationMethod(requested);
+        {
+            std::lock_guard<std::mutex> lock(fgMutex);
+            if (!fgAvailable) return;
+            fgMethod = method;
+            restartFrameGenerationLocked();
+        }
+        gFrameGenerationMethod.store(method);
+        applyVideoFilter();
+        pushFrameGenerationState();
+        sendPlayerEvent("frameGenerationMethodChanged", method);
+    }
+
+    void setFrameGenerationOptions(int requested) {
+        int options = requested & (kFrameGenerationAntiFlicker | kFrameGenerationEdgeRepair);
+        {
+            std::lock_guard<std::mutex> lock(fgMutex);
+            if (!fgAvailable) return;
+            fgOptions = options;
+            restartFrameGenerationLocked();
+        }
+        gFrameGenerationOptions.store(options);
+        applyVideoFilter();
+        pushFrameGenerationState();
+        sendPlayerEvent("frameGenerationOptionsChanged", options);
     }
 
     void pushFrameGenerationState() {
@@ -2775,6 +2884,10 @@ private:
                    << ",multiplier:" << fgMultiplier
                    << ",active:" << fgActive
                    << ",maxMultiplier:" << kMaxFrameGenerationMultiplier
+                   << ",methods:" << frameGenerationMethods()
+                   << ",method:" << fgMethod
+                   << ",options:" << fgOptions
+                   << ",slow:" << (fgSlow ? "true" : "false")
                    << ",status:\"" << fgStatus << "\""
                    << ",reason:\"" << jsonEscape(fgReason) << "\"})";
         }
@@ -2787,7 +2900,23 @@ private:
         while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) text.pop_back();
 
         static const std::string offTag = "frame generation off: ";
-        static const std::string onTag = "DLSS frame generation ";
+        static const std::string onTag = "DLSS frame generation ";  // VFG too: it is the filter's text
+        static const std::string reasonTag = "fg reason: ";
+        size_t reason = text.find(reasonTag);
+        if (reason != std::string::npos) {
+            std::lock_guard<std::mutex> lock(fgMutex);
+            fgBridgeReason = text.substr(reason + reasonTag.size());
+            return;
+        }
+        if (text.find("fg slow: ") != std::string::npos) {
+            {
+                std::lock_guard<std::mutex> lock(fgMutex);
+                if (fgMultiplier == 0) return;
+                fgSlow = true;
+            }
+            pushFrameGenerationState();
+            return;
+        }
         size_t off = text.find(offTag);
         if (off != std::string::npos) {
             {
@@ -2795,7 +2924,7 @@ private:
                 if (fgMultiplier == 0) return;
                 fgStatus = "failed";
                 fgActive = 0;
-                fgReason = text.substr(off + offTag.size());
+                fgReason = fgBridgeReason.empty() ? text.substr(off + offTag.size()) : fgBridgeReason;
             }
             // Drop the pass-through filter so the chain is back to normal.
             applyVideoFilter();
@@ -3377,15 +3506,19 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_create(
     return registerPlayer(player);
 }
 
-// Frame generation multiplier (0 = off, 2..4) that players created from now on start with.
+// Frame generation that players created from now on start with: multiplier
+// (0 = off, 2..4), FrameGenerationMethod and option bits.
 extern "C" JNIEXPORT void JNICALL
-Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setFrameGenerationPreference(JNIEnv *, jobject, jint multiplier) {
+Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setFrameGenerationPreference(JNIEnv *, jobject, jint multiplier, jint method, jint options) {
     gFrameGenerationPreference.store(clampFrameGenerationMultiplier((int)multiplier));
+    gFrameGenerationMethod.store((int)method);
+    gFrameGenerationOptions.store((int)options);
 }
 
-extern "C" JNIEXPORT jboolean JNICALL
-Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_frameGenerationAvailable(JNIEnv *, jobject) {
-    return frameGenerationAvailable() ? JNI_TRUE : JNI_FALSE;
+// Installed methods: 1 = DLSS, 2 = VFG, 0 = frame generation unavailable.
+extern "C" JNIEXPORT jint JNICALL
+Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_frameGenerationMethods(JNIEnv *, jobject) {
+    return frameGenerationMethods();
 }
 
 extern "C" JNIEXPORT jboolean JNICALL

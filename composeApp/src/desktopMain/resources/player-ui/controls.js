@@ -626,28 +626,56 @@ const showPlayerToast = (message, { durationMs = playerToastDurationMs, icon = n
   }
 };
 
-// DLSS frame generation (Windows, NVIDIA). The native bridge owns the state:
-// it applies the filter and reports, through window.playerFrameGeneration,
-// whether DLSS-G actually started (and at which multiplier) or why it could not.
-// The button opens a dropdown (Off, 2x, 3x, 4x); the badge shows what runs.
+// Frame generation (Windows, NVIDIA). The native bridge owns the state: it
+// applies the filter and reports, through window.playerFrameGeneration, whether
+// it actually started (and at which multiplier) or why it could not. The button
+// opens a dropdown (how many frames, the method, clean-up); the badge shows
+// what runs. Without NVIDIA's files the bridge reports it as unavailable and the
+// button stays hidden; only installed methods are listed.
 const frameGenAnchor = document.getElementById("frameGenAnchor");
 const frameGenButton = document.getElementById("frameGenButton");
 const frameGenBadge = document.getElementById("frameGenBadge");
 const frameGenMenu = document.getElementById("frameGenMenu");
 const frameGenMenuItems = document.getElementById("frameGenMenuItems");
 const frameGenMenuNote = document.getElementById("frameGenMenuNote");
-let frameGen = { available: false, multiplier: 0, active: 0, maxMultiplier: 4, status: "off", reason: "" };
+let frameGen = { available: false, multiplier: 0, active: 0, maxMultiplier: 4, methods: 1, method: 0, options: 0, slow: false, status: "off", reason: "" };
 let frameGenMenuOpen = false;
 
 const frameGenShownMultiplier = () => (frameGen.status === "failed" ? 0 : frameGen.active || frameGen.multiplier);
 const frameGenSelectedMultiplier = () => (frameGen.status === "failed" ? 0 : frameGen.multiplier);
 const isFrameGenMenuOpen = () => frameGenMenuOpen;
 
+// Numbers shared with player_bridge.cpp. `needs` is a bit of frameGen.methods.
+const frameGenMethods = [
+  { value: 1, label: "VFG Low", hint: "fastest", needs: 2 },
+  { value: 2, label: "VFG Medium", hint: "recommended", needs: 2 },
+  { value: 3, label: "VFG High", hint: "very heavy", needs: 2 },
+  { value: 0, label: "DLSS", hint: "made for games", needs: 1 },
+];
+const frameGenToggles = [
+  { value: 1, label: "Reduce flicker" },
+  { value: 2, label: "Repair screen edges" },
+];
+const frameGenMethodLabel = () => (frameGenMethods.find(method => method.value === frameGen.method) || {}).label || "";
+
+// One flat list, so the arrows and the d-pad walk through every group.
 const frameGenOptions = () => {
   const max = Math.max(2, Number(frameGen.maxMultiplier) || 4);
-  const options = [0];
-  for (let multiplier = 2; multiplier <= max; multiplier++) options.push(multiplier);
+  const options = [{ kind: "multiplier", value: 0, label: "Off" }];
+  for (let value = 2; value <= max; value++) options.push({ kind: "multiplier", value, label: `${value}x` });
+  for (const method of frameGenMethods) {
+    if (frameGen.methods & method.needs) options.push({ kind: "method", ...method });
+  }
+  for (const toggle of frameGenToggles) options.push({ kind: "toggle", ...toggle });
   return options;
+};
+
+const frameGenGroupTitles = { method: "Method", toggle: "Clean-up" };
+
+const isFrameGenOptionChecked = ({ kind, value }) => {
+  if (kind === "multiplier") return value === frameGenSelectedMultiplier();
+  if (kind === "method") return value === frameGen.method;
+  return (frameGen.options & value) !== 0;
 };
 
 const frameGenOptionButtons = () =>
@@ -655,43 +683,49 @@ const frameGenOptionButtons = () =>
 
 const renderFrameGenMenu = () => {
   if (!frameGenMenuItems) return;
-  const selected = frameGenSelectedMultiplier();
   const options = frameGenOptions();
-  const key = options.join(",");
+  const key = options.map(option => option.kind + option.value).join(",");
   if (frameGenMenuItems.dataset.options !== key) {
     frameGenMenuItems.dataset.options = key;
-    frameGenMenuItems.replaceChildren(...options.map(multiplier => {
+    frameGenMenuItems.replaceChildren(...options.flatMap((entry, index) => {
       const option = document.createElement("button");
       option.type = "button";
       option.className = "frame-gen-option";
-      option.setAttribute("role", "menuitemradio");
-      option.dataset.multiplier = String(multiplier);
+      option.setAttribute("role", entry.kind === "toggle" ? "menuitemcheckbox" : "menuitemradio");
       option.innerHTML =
         '<svg class="frame-gen-option-check" aria-hidden="true"><use href="#icon-check"></use></svg>' +
-        `<span class="frame-gen-option-label">${multiplier > 0 ? `${multiplier}x` : "Off"}</span>` +
+        `<span class="frame-gen-option-label">${entry.label}</span>` +
         '<span class="frame-gen-option-hint"></span>';
       option.addEventListener("click", event => {
         event.stopPropagation();
-        chooseFrameGenMultiplier(multiplier);
+        chooseFrameGenOption(entry);
       });
-      return option;
+      const title = entry.kind !== (options[index - 1] || entry).kind && frameGenGroupTitles[entry.kind];
+      if (!title) return [option];
+      const heading = document.createElement("div");
+      heading.className = "frame-gen-menu-title";
+      heading.textContent = title;
+      return [heading, option];
     }));
   }
-  for (const option of frameGenOptionButtons()) {
-    const multiplier = Number(option.dataset.multiplier);
-    const isSelected = multiplier === selected;
+  frameGenOptionButtons().forEach((option, index) => {
+    const entry = options[index];
+    const isSelected = isFrameGenOptionChecked(entry);
     setAttr(option, "aria-checked", String(isSelected));
-    let hint = "";
-    if (isSelected && multiplier > 0) {
+    let hint = entry.hint || "";
+    const multiplier = entry.value;
+    if (entry.kind === "multiplier" && isSelected && multiplier > 0) {
       if (frameGen.status === "starting") hint = "starting...";
       // The GPU tops out below what was asked (RTX 40 runs 2x).
       else if (frameGen.status === "on" && frameGen.active > 0 && frameGen.active < multiplier) hint = `running ${frameGen.active}x`;
     }
     const hintEl = option.querySelector(".frame-gen-option-hint");
     if (hintEl) setTextContent(hintEl, hint);
-  }
+  });
   if (frameGenMenuNote) {
-    const note = frameGen.status === "failed" ? `Unavailable: ${frameGen.reason || "unknown reason"}` : "";
+    let note = "";
+    if (frameGen.status === "failed") note = `Unavailable: ${frameGen.reason || "unknown reason"}`;
+    else if (frameGen.slow) note = frameGenSlowText();
     setTextContent(frameGenMenuNote, note);
     setVisible(frameGenMenuNote, Boolean(note));
   }
@@ -701,6 +735,8 @@ const focusFrameGenOption = option => {
   if (!option) return;
   frameGenOptionButtons().forEach(button => button.classList.toggle("focused", button === option));
   option.focus({ preventScroll: true });
+  // The dropdown itself scrolls in a small window.
+  option.scrollIntoView({ block: "nearest" });
 };
 
 const moveFrameGenMenuFocus = delta => {
@@ -743,10 +779,23 @@ const activateFrameGenMenuFocus = () => {
   if (option) option.click();
 };
 
-const chooseFrameGenMultiplier = multiplier => {
+// Switches flip in place; picking a number or a method closes the dropdown.
+const chooseFrameGenOption = entry => {
+  if (entry.kind === "toggle") {
+    send("setFrameGenerationOptions", frameGen.options ^ entry.value);
+    return;
+  }
   closeFrameGenMenu({ restoreFocus: true });
-  if (multiplier === frameGenSelectedMultiplier()) return;
-  send("setFrameGeneration", multiplier);
+  if (isFrameGenOptionChecked(entry)) return;
+  send(entry.kind === "method" ? "setFrameGenerationMethod" : "setFrameGeneration", entry.value);
+};
+
+// The step that would help most from here.
+const frameGenSlowText = () => {
+  if (frameGen.method === 3) return "Too heavy for this GPU. Try VFG Medium.";
+  if (frameGen.multiplier > 2) return "Too heavy for this GPU. Try 2x.";
+  if (frameGen.method === 2) return "Too heavy for this GPU. Try VFG Low.";
+  return "Too heavy for this GPU.";
 };
 
 const renderFrameGeneration = () => {
@@ -758,7 +807,7 @@ const renderFrameGeneration = () => {
   let label = "Frame generation: off";
   if (frameGen.status === "failed") label = `Frame generation unavailable: ${frameGen.reason || "unknown reason"}`;
   else if (frameGen.status === "starting") label = `Frame generation: starting ${frameGen.multiplier}x`;
-  else if (shown > 0) label = `Frame generation: ${shown}x`;
+  else if (shown > 0) label = `Frame generation: ${shown}x, ${frameGenMethodLabel()}`;
   setAttr(frameGenButton, "aria-label", label);
   setAttr(frameGenButton, "title", label);
   if (frameGenBadge) setTextContent(frameGenBadge, shown > 0 ? `${shown}x` : "");
@@ -770,8 +819,10 @@ window.playerFrameGeneration = next => {
   frameGen = { ...frameGen, ...(next || {}) };
   renderFrameGeneration();
   if (!frameGen.available) return;
-  if (frameGen.status === "on" && (previous.status !== "on" || previous.active !== frameGen.active)) {
-    showPlayerToast(`Frame generation ${frameGen.active}x`, { icon: "#icon-frame-gen" });
+  if (frameGen.slow && !previous.slow) {
+    showPlayerToast(`Frame generation: ${frameGenSlowText()}`, { icon: "#icon-frame-gen", durationMs: 5000 });
+  } else if (frameGen.status === "on" && (previous.status !== "on" || previous.active !== frameGen.active)) {
+    showPlayerToast(`Frame generation ${frameGen.active}x (${frameGenMethodLabel()})`, { icon: "#icon-frame-gen" });
   } else if (frameGen.status === "failed" && previous.status !== "failed") {
     showPlayerToast(`Frame generation unavailable: ${frameGen.reason || "unknown reason"}`, {
       icon: "#icon-frame-gen",

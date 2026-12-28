@@ -165,11 +165,14 @@ internal object NativePlayerBridge {
     external fun shutdownWebView2Warmup()
     external fun setWindowsDisplaySleepInhibited(inhibited: Boolean): Boolean
 
-    /** Windows only: DLSS frame generation multiplier (0 = off, 2..4) the next player starts with. */
-    external fun setFrameGenerationPreference(multiplier: Int)
+    /**
+     * Windows only: frame generation the next player starts with. Multiplier 0 = off, 2..4;
+     * method -1 = never chosen, else a FrameGenerationMethod id; options 1 = less flicker, 2 = edge repair.
+     */
+    external fun setFrameGenerationPreference(multiplier: Int, method: Int, options: Int)
 
-    /** Windows only: true when the frame generation files ship with the app and an NVIDIA GPU is present. */
-    external fun frameGenerationAvailable(): Boolean
+    /** Windows only: methods whose NVIDIA files are installed (1 = DLSS, 2 = VFG), 0 without an NVIDIA GPU. */
+    external fun frameGenerationMethods(): Int
 
     val controlsPageUrl: String get() = controlsPageAssets.url
     private val controlsPageAssets: ControlsPageAssets by lazy { exportControlsPageAssets() }

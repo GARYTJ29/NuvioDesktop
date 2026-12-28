@@ -121,7 +121,7 @@ REM launcher and its .cfg are excluded from the mirror - excluded files are
 REM also never purged - and copied under their new names afterwards.
 set "DIST=%ROOT%\dist\NuvioDesktop"
 echo [build] Staging %DIST% ...
-robocopy "%APP_SRC%" "%DIST%" /MIR /XF Nuvio.exe Nuvio.cfg NuvioDesktop.exe NuvioDesktop.cfg nvngx_dlssg.dll nvngx_dlssg.LICENSE.txt /NFL /NDL /NJH /NJS /NP >nul
+robocopy "%APP_SRC%" "%DIST%" /MIR /XF Nuvio.exe Nuvio.cfg NuvioDesktop.exe NuvioDesktop.cfg nvngx_dlssg.dll nvngx_dlssg.LICENSE.txt Get-NVIDIA-FrameGen.cmd get-nvidia-framegen.ps1 /XD nvidia-vfg /NFL /NDL /NJH /NJS /NP >nul
 if errorlevel 8 (
     echo [build] robocopy failed.
     goto :fail
@@ -134,20 +134,31 @@ REM Older builds staged a plain copy; drop any leftover original names.
 if exist "%DIST%\Nuvio.exe" del /f /q "%DIST%\Nuvio.exe"
 if exist "%DIST%\app\Nuvio.cfg" del /q "%DIST%\app\Nuvio.cfg"
 
-REM --- DLSS frame generation runtime ----------------------------------------------
-REM NVIDIA's nvngx_dlssg.dll is not bundled in the app jar. The player looks for
-REM it next to NuvioDesktop.exe and hides the frame generation button without it.
-REM scripts\fetch-dlss-sdk.sh downloads it into vendor\dlss-sdk. The robocopy
-REM above excludes it, so /MIR doesn't purge it; copy /y refreshes it here.
+REM --- Frame generation runtimes ---------------------------------------------------
+REM NVIDIA's files are not bundled in the app jar. The player looks for them next
+REM to NuvioDesktop.exe (nvngx_dlssg.dll for DLSS, the nvidia-vfg folder for VFG),
+REM offers only what it finds, and hides frame generation without any.
+REM Get-NVIDIA-FrameGen.cmd downloads both into vendor\. The robocopy above
+REM excludes them, so /MIR doesn't purge them; they are refreshed here.
 set "DLSSG_DLL=%ROOT%\vendor\dlss-sdk\lib\Windows_x86_64\rel\nvngx_dlssg.dll"
 if exist "%DLSSG_DLL%" (
     copy /y "%DLSSG_DLL%" "%DIST%\nvngx_dlssg.dll" >nul || goto :fail
     if exist "%ROOT%\vendor\dlss-sdk\LICENSE.txt" copy /y "%ROOT%\vendor\dlss-sdk\LICENSE.txt" "%DIST%\nvngx_dlssg.LICENSE.txt" >nul
     echo [build] Copied nvngx_dlssg.dll ^(DLSS frame generation^)
 ) else (
-    echo [build] nvngx_dlssg.dll not found: frame generation stays hidden.
-    echo [build]          Run "bash scripts/fetch-dlss-sdk.sh" to download it.
+    echo [build] nvngx_dlssg.dll not found: no DLSS frame generation. Get-NVIDIA-FrameGen.cmd downloads it.
 )
+set "VFG_DIR=%ROOT%\vendor\nvidia-vfg"
+if exist "%VFG_DIR%\NVVideoEffects.dll" (
+    robocopy "%VFG_DIR%" "%DIST%\nvidia-vfg" /E /NFL /NDL /NJH /NJS /NP >nul
+    if errorlevel 8 goto :fail
+    echo [build] Copied nvidia-vfg ^(VFG frame generation^)
+) else (
+    echo [build] NVIDIA VFG not found: no VFG frame generation. Get-NVIDIA-FrameGen.cmd downloads it.
+)
+REM For people who get this folder without NVIDIA's files.
+copy /y "%ROOT%\Get-NVIDIA-FrameGen.cmd" "%DIST%\Get-NVIDIA-FrameGen.cmd" >nul || goto :fail
+copy /y "%ROOT%\scripts\get-nvidia-framegen.ps1" "%DIST%\get-nvidia-framegen.ps1" >nul || goto :fail
 
 REM --- Optional MSI -------------------------------------------------------------
 if "%DO_MSI%"=="1" (

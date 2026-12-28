@@ -132,6 +132,7 @@ internal fun PlaybackVideoSettings(
                         )
                     }
                 }
+                FrameGenerationSettingsSection(isTablet = isTablet)
             }
         } else {
             SettingsSection(

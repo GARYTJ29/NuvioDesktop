@@ -70,9 +70,7 @@ internal class NativePlayerController(
     private val nativeCreate: NativePlayerCreate = { hostViewPtr, source, headers, lavfOptions, playWhenReady, positionMs, fraction, controlsUrl, decoder, rtx, rtxHdr, sink ->
         NativePlayerBridge.ensureLoaded()
         if (DesktopHostOs.current == DesktopHostOs.WINDOWS) {
-            runCatching {
-                NativePlayerBridge.setFrameGenerationPreference(DesktopPlayerFrameGenerationStorage.loadMultiplier())
-            }
+            runCatching { DesktopPlayerFrameGenerationStorage.applyToNextPlayer() }
         }
         NativePlayerBridge.create(hostViewPtr, source, headers, lavfOptions, playWhenReady, positionMs, fraction, controlsUrl, decoder, rtx, rtxHdr, sink)
     },
@@ -840,6 +838,8 @@ internal class NativePlayerController(
             "volumeChangeTemporary" -> setTemporaryVolume(value.toFloat())
             // The Windows bridge applied it already; remember it for the next video.
             "frameGenerationChanged" -> DesktopPlayerFrameGenerationStorage.saveMultiplier(value.toInt())
+            "frameGenerationMethodChanged" -> DesktopPlayerFrameGenerationStorage.saveMethod(value.toInt())
+            "frameGenerationOptionsChanged" -> DesktopPlayerFrameGenerationStorage.saveOptions(value.toInt())
             "setPlaybackSpeed" -> {
                 if (onEvent(type, value)) return
                 setPlaybackSpeed(value.toFloat())

@@ -32,4 +32,10 @@ Ship or run the whole `dist\NuvioDesktop` folder; the exe does not work alone.
   a Windows `mpv.exe` build in that folder yourself. Both are bundled flat next to `libmpv-2.dll`.
   If either is missing the player still works, just without thumbnails. Set
   `NUVIO_THUMBFAST=0` to turn previews off at runtime.
+- Optional, for frame generation on NVIDIA RTX 40/50: run `Get-NVIDIA-FrameGen.cmd` in the repo
+  root once. It downloads NVIDIA VFG (`vendor\nvidia-vfg`) and DLSS (`vendor\dlss-sdk`) from
+  NVIDIA, checks their signatures, and `build.bat` copies them into `dist\NuvioDesktop`. They are
+  NVIDIA's files under NVIDIA's licences, so they are git-ignored and must not be redistributed.
+  The player offers only the methods whose files it finds and hides frame generation without any.
+  `build.bat` also puts the `.cmd` next to the exe, where it installs straight into that folder.
 - WiX Toolset 3.x only for the `msi` option

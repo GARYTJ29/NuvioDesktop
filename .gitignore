@@ -36,8 +36,10 @@ PERFORMANCE_FINDINGS.md
 scripts/*
 !scripts/sign-ios-device-app.py
 !scripts/fetch-dlss-sdk.sh
-# NVIDIA DLSS runtime, downloaded by scripts/fetch-dlss-sdk.sh
+!scripts/get-nvidia-framegen.ps1
+# NVIDIA frame generation runtimes, downloaded by Get-NVIDIA-FrameGen.cmd
 vendor/dlss-sdk/
+vendor/nvidia-vfg/
 iosApp/Configuration/DeviceSigning.local.json
 
 # Local MPVKit iOS build environment (sparse APFS image, see MPVKit docs)

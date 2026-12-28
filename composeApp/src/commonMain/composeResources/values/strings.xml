@@ -2362,6 +2362,24 @@
     <string name="settings_playback_nvidia_rtx_super_resolution_desc">Upscale low-resolution video using NVIDIA RTX AI Super Resolution.</string>
     <string name="settings_playback_nvidia_rtx_hdr">RTX Video HDR</string>
     <string name="settings_playback_nvidia_rtx_hdr_desc">Converts SDR video to HDR output using NVIDIA RTX AI for better contrast, colors and brightness. Requires Windows HDR enabled and an HDR-capable display.</string>
+    <!-- Playback settings Windows frame generation -->
+    <string name="settings_playback_frame_generation_section">Frame generation</string>
+    <string name="settings_playback_frame_generation">Frame generation</string>
+    <string name="settings_playback_frame_generation_off">Off</string>
+    <string name="settings_playback_frame_generation_multiplier">%1$dx</string>
+    <string name="settings_playback_frame_generation_method">Method</string>
+    <string name="settings_playback_frame_generation_vfg_low">NVIDIA VFG Low</string>
+    <string name="settings_playback_frame_generation_vfg_low_desc">Fastest.</string>
+    <string name="settings_playback_frame_generation_vfg_medium">NVIDIA VFG Medium</string>
+    <string name="settings_playback_frame_generation_vfg_medium_desc">Recommended. Made for video, keeps camera pans clean.</string>
+    <string name="settings_playback_frame_generation_vfg_high">NVIDIA VFG High</string>
+    <string name="settings_playback_frame_generation_vfg_high_desc">Several times slower than Medium. For powerful GPUs, best at 2x.</string>
+    <string name="settings_playback_frame_generation_dlss">DLSS</string>
+    <string name="settings_playback_frame_generation_dlss_desc">Light, but made for games. Fast camera pans can leave ghost images.</string>
+    <string name="settings_playback_frame_generation_flicker">Reduce flicker</string>
+    <string name="settings_playback_frame_generation_flicker_desc">Evens out brightness and sharpness between real and generated frames.</string>
+    <string name="settings_playback_frame_generation_edges">Repair screen edges</string>
+    <string name="settings_playback_frame_generation_edges_desc">Can clean up the edges of the picture in slow pans, and can make fast ones worse. Uses more GPU.</string>
     <string name="settings_playback_system_media_controls">Headphone and media key controls</string>
     <string name="settings_playback_system_media_controls_desc">Let headphones (AirPods, Bluetooth headsets) and keyboard media keys play, pause and skip in the player. Turn off to leave them to other apps such as Spotify.</string>
     <!-- Playback settings iOS video output -->
