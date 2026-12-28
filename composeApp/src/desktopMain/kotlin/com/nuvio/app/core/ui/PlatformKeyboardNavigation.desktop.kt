@@ -277,7 +277,7 @@ actual fun PlatformKeyboardNavigationHost() {
             if (ControllerFocusEngine.hasInteractiveContent) return@collect
             if (FocusPresence.hasAnyFocus) return@collect
             focusManager.clearFocus(force = true)
-            if (!ContentEntry.request()) focusManager.moveFocus(FocusDirection.Next)
+            if (!ContentEntry.requestInitial()) focusManager.moveFocus(FocusDirection.Next)
         }
     }
 

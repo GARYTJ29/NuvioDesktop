@@ -785,11 +785,8 @@ internal fun DesktopHoverSidebar(
                     .fillMaxWidth()
                     .height(DesktopSidebarItemHeight)
                     .padding(horizontal = 6.dp, vertical = 4.dp)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = { onProfileStackVisibleChange(!profileStackVisible) },
-                    )
+                    // Before clickable, so the engine sees Compose focus land here and can drop it;
+                    // otherwise that focus keeps the sidebar open while a poster is selected.
                     .controllerFocusable(
                         id = "sidebar_profile_trigger",
                         zone = ControllerFocusZone.Navigation,
@@ -797,6 +794,11 @@ internal fun DesktopHoverSidebar(
                         cornerRadius = 12.dp,
                         selectLabel = activeProfileName,
                         onSelect = { onProfileStackVisibleChange(!profileStackVisible) },
+                    )
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { onProfileStackVisibleChange(!profileStackVisible) },
                     ),
                 contentAlignment = Alignment.Center,
             ) {

@@ -34,6 +34,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.gestures.stopScroll
 import androidx.compose.runtime.getValue
@@ -320,7 +321,7 @@ fun SettingsScreen(
             delay(200)
             // Seed the new page's content even if the sidebar still holds focus, so Return works.
             focusManager.clearFocus(force = true)
-            if (!ContentEntry.request()) focusManager.moveFocus(FocusDirection.Next)
+            if (!ContentEntry.requestInitial()) focusManager.moveFocus(FocusDirection.Next)
         }
 
         fun openPage(targetPage: SettingsPage) {
@@ -1004,6 +1005,21 @@ private fun TabletSettingsScreen(
 
     val saveableStateHolder = rememberSaveableStateHolder()
     val categoryEntryRequester = remember { FocusRequester() }
+    val firstCategoryRequester = remember { FocusRequester() }
+    val lastPage = remember { mutableStateOf(page) }
+    val screenActive = LocalScreenActive.current
+    // Settings opens with focus on the first category, not the search field. Coming back from a
+    // sub-page returns to the category it belongs to.
+    DisposableEffect(page, screenActive) {
+        val initial = when {
+            !screenActive || page != SettingsPage.Root -> null
+            lastPage.value != SettingsPage.Root -> categoryEntryRequester
+            else -> firstCategoryRequester
+        }
+        lastPage.value = page
+        if (initial != null) ContentEntry.initial = initial
+        onDispose { if (ContentEntry.initial === initial) ContentEntry.initial = null }
+    }
 
     Row(modifier = Modifier.fillMaxSize()) {
         Surface(
@@ -1052,6 +1068,13 @@ private fun TabletSettingsScreen(
                                 }
                                 right = ContentEntry.requester
                             }
+                            .then(
+                                if (category == SettingsCategory.entries.first()) {
+                                    Modifier.focusRequester(firstCategoryRequester)
+                                } else {
+                                    Modifier
+                                },
+                            )
                             .then(
                                 if (category == activeCategory) {
                                     Modifier.focusRequester(categoryEntryRequester)

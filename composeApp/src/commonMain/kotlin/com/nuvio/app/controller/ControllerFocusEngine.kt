@@ -462,6 +462,10 @@ object ControllerFocusEngine {
             mirrorComposeFocus(node, focused)
             return
         }
+        if (!composeOwnsFocus && node.zone == ControllerFocusZone.Navigation) {
+            followComposeInNavigation(node, focused)
+            return
+        }
         if (!focused || !composeOwnsFocus || !node.isVisibleAndValid) return
         // The hand-off itself focuses the node it left from; that is not a return to it.
         val sinceYield = yieldedAt?.elapsedNow()
@@ -471,11 +475,42 @@ object ControllerFocusEngine {
     }
 
     /**
+     * On tabs without engine stops (Settings) Compose moves focus, also into the sidebar or top bar.
+     * Those items are engine stops, so the engine takes over there: without it they showed no ring.
+     * [releaseNavigationToCompose] gives focus back on the way to the content.
+     */
+    private fun followComposeInNavigation(node: ControllerFocusNode, focused: Boolean) {
+        if (hasInteractiveContent || hasActiveOverlay() || composeModals.isNotEmpty()) return
+        if (focused) {
+            if (!ControllerManager.isNavigationActive.value) return
+            if (_focusedNodeId.value == null && node.isVisibleAndValid) focusNodeInternal(node, triggerScroll = false)
+        } else if (_focusedNodeId.value == node.id) {
+            clearFocus()
+            _isNavigationZoneExpanded.value = false
+        }
+    }
+
+    /** Leaves the sidebar or top bar for content only Compose knows; it continues from [current]. */
+    private fun releaseNavigationToCompose(current: ControllerFocusNode) {
+        val request = current.requestComposeFocus ?: return
+        if (!runCatching { runOnUiThreadBlocking { request() } }.getOrDefault(false)) return
+        clearFocus()
+        manualSidebarOpen = false
+        _isNavigationZoneExpanded.value = false
+    }
+
+    /**
      * Reported by the Compose focus bridge after it handled a direction while Compose owns focus.
      * When the very first move after a hand-off finds nothing either, the engine takes focus back
      * and does what it did before hand-offs existed (Up opens the sidebar).
      */
     fun onComposeNavigationResult(direction: ControllerDirection, moved: Boolean) {
+        if (!moved && !composeOwnsFocus && !deferNavigationToCompose) {
+            // Nothing to move to: Compose focus is still on the sidebar item it was released from.
+            composeFocusedNodeId?.let { nodes[it] }
+                ?.takeIf { it.zone == ControllerFocusZone.Navigation }
+                ?.let { followComposeInNavigation(it, focused = true) }
+        }
         // The move happened inside a dialog or sheet; the screen behind it must not react.
         if (!composeOwnsFocus || composeModals.isNotEmpty()) return
         if (moved) {
@@ -670,7 +705,9 @@ object ControllerFocusEngine {
 
     private fun saveCurrentRouteFocusMemory(overrideNodeId: String? = null) {
         val routeKey = activeRouteKey ?: return
-        val targetId = overrideNodeId ?: _focusedNodeId.value ?: lastFocusedByZone[ControllerFocusZone.Content]
+        // Never a sidebar item: leaving a tab through the sidebar must not reopen it on return.
+        val focusedContentId = _focusedNodeId.value?.takeIf { nodes[it]?.zone != ControllerFocusZone.Navigation }
+        val targetId = overrideNodeId ?: focusedContentId ?: lastFocusedByZone[ControllerFocusZone.Content]
         if (targetId != null) {
             routeFocusHistory[routeKey] = RouteFocusMemory(
                 focusedNodeId = targetId,
@@ -2434,6 +2471,23 @@ object ControllerFocusEngine {
         return true
     }
 
+    /**
+     * A direction pressed while the remembered stop of a tab or route is still being restored.
+     * Left unhandled, it went on to Compose, which moved focus into the sidebar and opened it.
+     * Once the screen has other stops the wait is abandoned, so the press selects one of them;
+     * until then the press is consumed (returns true).
+     */
+    private fun awaitFocusRestore(): Boolean {
+        val pendingId = pendingRestoredNodeId ?: return false
+        if (hasActiveOverlay() || nodes[pendingId]?.isVisibleAndValid == true) return false
+        if (!hasInteractiveContent && System.currentTimeMillis() - pendingRestoredAt < PENDING_RESTORE_TIMEOUT_MS) {
+            return true
+        }
+        pendingRestoreFallbackJob?.cancel()
+        pendingRestoredNodeId = null
+        return false
+    }
+
     private fun handleNavigate(direction: ControllerDirection): Boolean {
         hasUserNavigatedOnCurrentRoute = true
         lastNavigationDirection = direction
@@ -2441,6 +2495,7 @@ object ControllerFocusEngine {
             PlatformVirtualKeyboard.hide()
         }
         if (relandAfterAnalogScroll()) return true
+        if (awaitFocusRestore()) return true
         val overlayNodes = nodes.values.filter { it.zone == ControllerFocusZone.Overlay && it.isVisibleAndValid }
         val activeZone = if (overlayNodes.isNotEmpty()) {
             ControllerFocusZone.Overlay
@@ -2741,6 +2796,10 @@ object ControllerFocusEngine {
                         return true
                     }
                 }
+                // Sidebar Down stays at its last item; only the way into the content is Compose's.
+                if (!isTopBar && direction == ControllerDirection.Down) return true
+                releaseNavigationToCompose(current)
+                return false
             }
             // Left/Up at the rail edge stay in the rail instead of leaking to Compose's focus
             // search, which would select an unrelated focusable.

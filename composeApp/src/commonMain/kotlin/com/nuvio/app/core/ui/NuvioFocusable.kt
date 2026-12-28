@@ -206,6 +206,13 @@ internal object ContentEntry {
         if (!attached) return false
         return runCatching { requester.requestFocus() }.isSuccess
     }
+
+    /** Where focus starts when the screen opens, if not on the first item of its content. */
+    var initial: FocusRequester? = null
+
+    /** Focuses the screen's starting item: [initial] when it can take focus, else the content. */
+    fun requestInitial(): Boolean =
+        initial?.let { runCatching { it.requestFocus() }.getOrDefault(false) } == true || request()
 }
 
 fun Modifier.nuvioContentEntry(): Modifier = composed {
