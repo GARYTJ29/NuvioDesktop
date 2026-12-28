@@ -34,28 +34,48 @@ internal inline fun <reified T : Throwable> Throwable.findCause(): T? {
 
 internal fun Throwable.isJwtExpiredError(): Boolean = "jwt expired" in authMessages()
 
+/**
+ * Callers erase the local account data when these are true, so only a rejection from the server
+ * counts. An error without a response (no network, a certificate or proxy problem) says nothing
+ * about the account, whatever its text happens to contain.
+ */
 internal fun Throwable.isInvalidSessionError(): Boolean {
-    if (findCause<RestException>()?.statusCode == 401) return true
-    val messages = authMessages()
-    return invalidSessionMarkers.any(messages::contains) || isDeletedAccountError()
+    val response = findCause<RestException>() ?: return false
+    return isInvalidSessionResponse(response.statusCode, response.serverText())
 }
+
+internal fun Throwable.isDeletedAccountError(): Boolean {
+    val response = findCause<RestException>() ?: return false
+    return isDeletedAccountResponse(response.statusCode, response.serverText())
+}
+
+internal fun isInvalidSessionResponse(statusCode: Int, serverText: String): Boolean {
+    if (statusCode == 401) return true
+    if (statusCode !in 400..499) return false
+    val text = serverText.lowercase()
+    return invalidSessionMarkers.any(text::contains) || isDeletedAccountResponse(statusCode, text)
+}
+
+internal fun isDeletedAccountResponse(statusCode: Int, serverText: String): Boolean {
+    if (statusCode !in 400..499) return false
+    val text = serverText.lowercase()
+    return (
+        "user" in text &&
+            ("does not exist" in text || "not found" in text || "deleted" in text)
+        ) || (
+        "foreign key" in text &&
+            ("auth.users" in text || "user_id" in text)
+        )
+}
+
+/** What the server said. Not the exception's message, which also holds the request URL (".../user"). */
+private fun RestException.serverText(): String = "$error ${description.orEmpty()}"
 
 internal fun Throwable.isInvalidRefreshError(): Boolean {
     val statusCode = findCause<RestException>()?.statusCode ?: return false
     if (statusCode !in setOf(400, 401, 403)) return false
     val messages = authMessages()
     return invalidRefreshMarkers.any(messages::contains)
-}
-
-internal fun Throwable.isDeletedAccountError(): Boolean {
-    val messages = authMessages()
-    return (
-        "user" in messages &&
-            ("does not exist" in messages || "not found" in messages || "deleted" in messages)
-        ) || (
-        "foreign key" in messages &&
-            ("auth.users" in messages || "user_id" in messages)
-        )
 }
 
 private fun Throwable.authMessages(): String = buildString {

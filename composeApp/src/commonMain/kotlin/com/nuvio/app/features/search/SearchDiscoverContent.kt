@@ -137,6 +137,7 @@ private fun DiscoverSectionHeader(modifier: Modifier = Modifier) {
 }
 
 private const val DiscoverFilterGroupKey = "discover_filters"
+internal const val DiscoverTypeFilterFocusId = "discover_filter_type"
 
 @Composable
 private fun DiscoverFilterRow(
@@ -160,7 +161,7 @@ private fun DiscoverFilterRow(
             options = state.typeOptions.map { NuvioDropdownOption(key = it, label = it.displayTypeLabel()) },
             enabled = state.typeOptions.isNotEmpty(),
             onSelected = { onTypeSelected(it.key) },
-            controllerFocusId = "discover_filter_type",
+            controllerFocusId = DiscoverTypeFilterFocusId,
             controllerGroupKey = DiscoverFilterGroupKey,
         )
         NuvioDropdownChip(

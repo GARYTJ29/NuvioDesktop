@@ -54,6 +54,10 @@ import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.LayoutCoordinates
+import kotlin.concurrent.Volatile
+import androidx.compose.ui.node.LayoutAwareModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.UnplacedAwareModifierNode
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
@@ -92,6 +96,9 @@ internal fun rememberIsControllerNavigationActive(): Boolean {
     val active by ControllerManager.isNavigationActive.collectAsState()
     return active
 }
+
+/** Group of the search screen's sticky field and its clear button; always the first row. */
+internal const val SEARCH_FIELD_GROUP_KEY = "search_field_row"
 
 enum class ControllerFocusZone {
     Navigation,
@@ -143,6 +150,14 @@ internal class ControllerFocusNode(
     private var cachedUnclippedBoundsInRoot: Rect = unclippedBoundsInRoot
     var layoutCoordinates: LayoutCoordinates? = null
 
+    /**
+     * False while the element is composed but not placed, as a lazy list keeps items just off
+     * screen. Its coordinates then still report where it was last, e.g. the Discover filters
+     * between the recent searches that had pushed them off screen.
+     */
+    @Volatile
+    var isPlaced: Boolean = true
+
     var boundsInRoot: Rect
         get() = layoutCoordinates?.takeIf { it.isAttached }?.let { coords ->
             runCatching { coords.boundsInRoot() }.getOrNull()
@@ -164,7 +179,7 @@ internal class ControllerFocusNode(
 
     val isVisibleAndValid: Boolean
         get() = enabled && (
-            (boundsInRoot.height > 2f && (
+            (isPlaced && boundsInRoot.height > 2f && (
                 boundsInRoot.width > 2f ||
                 (rowLazyListState != null && unclippedBoundsInRoot.width > 2f && boundsInRoot.width >= 0f)
             )) ||
@@ -521,6 +536,17 @@ object ControllerFocusEngine {
         val origin = yieldedFromId?.let { nodes[it] }?.takeIf { it.isVisibleAndValid } ?: return
         focusNodeInternal(origin, triggerScroll = false)
         if (direction == ControllerDirection.Up) focusNavigationZoneFrom(origin)
+    }
+
+    /**
+     * Takes focus back when Compose's moves ended on an engine stop after all. [onComposeFocusChanged]
+     * ignores the stop focus was handed over from for a moment, so a quick return to it went
+     * unnoticed: Compose then moved on from the search field and skipped the recent searches.
+     */
+    private fun reclaimFocusFromCompose() {
+        if (!composeOwnsFocus || awaitingFirstComposeMove) return
+        val held = composeFocusedNodeId?.let { nodes[it] }?.takeIf { it.isVisibleAndValid } ?: return
+        focusNodeInternal(held, triggerScroll = false)
     }
 
     private val _routeGeneration = MutableStateFlow(0)
@@ -1572,7 +1598,11 @@ object ControllerFocusEngine {
                 groupKey = sample.groupKey,
                 rowLazyListState = sample.rowLazyListState,
             )
-        }.sortedBy { it.centerY }
+        }.sortedWith(
+            // The search field is a sticky header: over a scrolled list it covers rows, but it still
+            // comes before all of them. By position alone it landed between two recent searches.
+            compareBy<FocusContentRow> { it.groupKey != SEARCH_FIELD_GROUP_KEY }.thenBy { it.centerY },
+        )
     }
 
     private fun selectBestTargetNodeInRow(
@@ -1603,7 +1633,7 @@ object ControllerFocusEngine {
 
         val isTopOfPageNode = node.groupKey == "home_hero" ||
             node.id.startsWith("home_hero_") ||
-            node.id == "search_input_field" ||
+            node.groupKey == SEARCH_FIELD_GROUP_KEY ||
             node.groupKey == "recent_searches" ||
             node.groupKey == "discover_filters"
         if (isTopOfPageNode) {
@@ -1826,6 +1856,8 @@ object ControllerFocusEngine {
                 else -> Unit
             }
         }
+
+        if (event is ControllerEvent.Navigate && overlayNodes.isEmpty()) reclaimFocusFromCompose()
 
         // Compose holds focus on a control the engine does not know: it moves and activates it.
         if (composeOwnsFocus && overlayNodes.isEmpty()) {
@@ -3106,6 +3138,28 @@ fun RegisterControllerVerticalScroll(
     }
 }
 
+/** Keeps [ControllerFocusNode.isPlaced] current. */
+private data class PlacementTrackerElement(val focusNode: ControllerFocusNode) : ModifierNodeElement<PlacementTrackerNode>() {
+    override fun create() = PlacementTrackerNode(focusNode)
+
+    override fun update(node: PlacementTrackerNode) {
+        node.focusNode = focusNode
+    }
+}
+
+private class PlacementTrackerNode(var focusNode: ControllerFocusNode) :
+    Modifier.Node(),
+    LayoutAwareModifierNode,
+    UnplacedAwareModifierNode {
+    override fun onPlaced(coordinates: LayoutCoordinates) {
+        focusNode.isPlaced = true
+    }
+
+    override fun onUnplaced() {
+        focusNode.isPlaced = false
+    }
+}
+
 /**
  * Makes any UI element focusable and navigable by the Windows 11 Controller Spatial Navigation Engine,
  * automatically scrolling it into view when focused and drawing a high-contrast visual focus ring.
@@ -3204,6 +3258,7 @@ fun Modifier.controllerFocusable(
         node.onFocusedWithOption = onFocused?.let { cb -> { _ -> cb() } }
         node.onFocused = onFocused
         return@composed this
+            .then(PlacementTrackerElement(node))
             .onGloballyPositioned { coordinates ->
                 node.layoutCoordinates = coordinates
             }
@@ -3326,6 +3381,7 @@ fun Modifier.controllerFocusable(
 
     this
         .bringIntoViewRequester(bringIntoViewRequester)
+        .then(PlacementTrackerElement(node))
         .onGloballyPositioned { coordinates ->
             val wasUnplaced = node.layoutCoordinates == null
             node.layoutCoordinates = coordinates

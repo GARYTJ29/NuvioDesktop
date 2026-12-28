@@ -14,8 +14,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.platform.LocalFocusManager
 import com.nuvio.app.controller.ControllerFocusEngine
+import com.nuvio.app.controller.SEARCH_FIELD_GROUP_KEY
 import com.nuvio.app.controller.controllerFocusable
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.LazyListState
@@ -37,6 +41,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.focus.FocusRequester
@@ -127,11 +132,36 @@ fun SearchScreen(
     }
 
     // The controller's spatial engine selects the field and recent searches without giving them
-    // Compose focus, so the recent list also follows the engine's selection.
+    // Compose focus, so the recent list also follows the engine's selection. Not only while the pad
+    // is active: a nudge of the mouse would remove the list under the selected recent search, and
+    // the selection would fall to the Discover filters.
     val engineFocus by ControllerFocusEngine.focusedNodeSnapshot.collectAsState()
-    val engineGroup = engineFocus?.groupKey.takeIf { directionalInput }
+    val engineGroup = engineFocus?.groupKey
     val engineInSearchArea = engineGroup == SearchFieldGroupKey ||
         engineGroup?.startsWith(SearchRecentGroupPrefix) == true
+    // Right from a recent search's remove button collapses the list and goes on to Discover.
+    // The list opens again the next time the field is entered.
+    var recentCollapsed by remember { mutableStateOf(false) }
+    fun collapseRecent() {
+        // Leaving the search area hides the list by itself.
+        if (ControllerFocusEngine.requestFocus(DiscoverTypeFilterFocusId, triggerScroll = false)) return
+        // A long list pushes the filters off screen; they can take focus once it is gone.
+        ControllerFocusEngine.requestFocus(SearchFieldFocusId, triggerScroll = false)
+        recentCollapsed = true
+    }
+    LaunchedEffect(recentCollapsed) {
+        if (!recentCollapsed) return@LaunchedEffect
+        listState.scrollToItem(0)
+        repeat(10) {
+            withFrameNanos { }
+            // The user moved on in the meantime.
+            if (ControllerFocusEngine.focusedNodeId.value != SearchFieldFocusId) return@LaunchedEffect
+            if (ControllerFocusEngine.requestFocus(DiscoverTypeFilterFocusId, triggerScroll = false)) return@LaunchedEffect
+        }
+    }
+    LaunchedEffect(engineInSearchArea, isSearchFocused) {
+        if (!engineInSearchArea || isSearchFocused) recentCollapsed = false
+    }
     // After typing, the field keeps Compose focus; once the pad moves on, let it go, or A on the
     // next item would reopen the on-screen keyboard instead of opening the item.
     val focusManager = LocalFocusManager.current
@@ -225,15 +255,6 @@ fun SearchScreen(
             .collect {
                 SearchRepository.loadMoreDiscover()
             }
-    }
-
-    ScreenActivityEffect(query, lastRequestedQuery, uiState.isLoading, uiState.sections) { screenActive ->
-        if (!screenActive) return@ScreenActivityEffect
-        val normalizedQuery = query.trim()
-        if (normalizedQuery.isBlank()) return@ScreenActivityEffect
-        if (lastRequestedQuery != normalizedQuery) return@ScreenActivityEffect
-        if (uiState.isLoading || uiState.sections.isEmpty()) return@ScreenActivityEffect
-        SearchHistoryRepository.recordSearch(normalizedQuery)
     }
 
     ScreenActivityEffect(networkStatusUiState.condition, query, addonRefreshKey) { screenActive ->
@@ -360,6 +381,14 @@ fun SearchScreen(
                                 query = it
                             },
                             placeholder = stringResource(Res.string.compose_search_placeholder),
+                            // Also Done on the controller's on-screen keyboard, which sends Enter.
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(
+                                onDone = {
+                                    SearchHistoryRepository.recordSearch(query)
+                                    defaultKeyboardAction(ImeAction.Done)
+                                },
+                            ),
                             textStyle = MaterialTheme.typography.bodyLarge.copy(textDirection = TextDirection.Content),
                             shape = RoundedCornerShape(NuvioTokens.Radius.xl),
                             modifier = Modifier
@@ -408,7 +437,7 @@ fun SearchScreen(
 
         if (query.isBlank()) {
             // The list stays up while the pad has moved focus down into it.
-            if ((isSearchFocused || isRecentFocused || engineInSearchArea) && recentSearches.isNotEmpty()) {
+            if ((isSearchFocused || isRecentFocused || engineInSearchArea) && !recentCollapsed && recentSearches.isNotEmpty()) {
                 if (!isDesktop) captureSearchFocus()
                 item(key = "recent_searches") {
                     SearchRecentSection(
@@ -424,6 +453,7 @@ fun SearchScreen(
                             }
                         },
                         onRemoveSearch = SearchHistoryRepository::removeSearch,
+                        onCollapse = ::collapseRecent,
                         modifier = Modifier.onFocusChanged { isRecentFocused = it.hasFocus },
                     )
                 }
@@ -508,7 +538,13 @@ fun SearchScreen(
                                 modifier = Modifier.padding(bottom = 12.dp),
                                 watchedKeys = watchedUiState.watchedKeys,
                                 fullyWatchedSeriesKeys = fullyWatchedSeriesKeys,
-                                onPosterClick = onPosterClick,
+                                onPosterClick = onPosterClick?.let { open ->
+                                    { preview ->
+                                        // Merely typing a search does not make it a recent one; Enter or opening a result does.
+                                        SearchHistoryRepository.recordSearch(query)
+                                        open(preview)
+                                    }
+                                },
                                 onPosterLongClick = onPosterLongClick,
                             )
                         }
@@ -586,7 +622,7 @@ private fun SearchEmptyStateCard(
 
 private const val SearchFieldFocusId = "search_field"
 private const val SearchClearFocusId = "search_field_clear"
-private const val SearchFieldGroupKey = "search_field_row"
+private const val SearchFieldGroupKey = SEARCH_FIELD_GROUP_KEY
 private const val SearchRecentGroupPrefix = "search_recent_"
 
 @Composable
@@ -594,6 +630,7 @@ private fun SearchRecentSection(
     recentSearches: List<String>,
     onSearchPress: (String) -> Unit,
     onRemoveSearch: (String) -> Unit,
+    onCollapse: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -614,6 +651,7 @@ private fun SearchRecentSection(
                 onSearchPress = { onSearchPress(recentQuery) },
                 onRemovePress = { onRemoveSearch(recentQuery) },
                 controllerIndex = if (isDesktop) index else null,
+                onCollapse = onCollapse,
             )
         }
         Spacer(modifier = Modifier.height(6.dp))
@@ -628,6 +666,8 @@ internal fun SearchRecentRow(
     modifier: Modifier = Modifier,
     /** Position in the list; set where the controller's spatial engine drives the screen. */
     controllerIndex: Int? = null,
+    /** Right from the remove button, where the spatial engine drives the screen. */
+    onCollapse: () -> Unit = {},
 ) {
     // Each recent search is one engine row: the query, then its remove button to the right.
     val rowGroupKey = controllerIndex?.let { "$SearchRecentGroupPrefix$it" }
@@ -676,6 +716,10 @@ internal fun SearchRecentRow(
                     groupKey = rowGroupKey,
                     shape = CircleShape,
                     selectLabel = "Remove",
+                    onMoveRight = {
+                        onCollapse()
+                        true
+                    },
                     onSelect = onRemovePress,
                 )
             } else {
