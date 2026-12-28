@@ -1807,6 +1807,14 @@ object ControllerFocusEngine {
             }
         }
 
+        // An engine-driven menu is open (poster options, sheet action rows, dropdown). Whatever its
+        // rows do not use stops here: unhandled, a direction at the menu's edge went on to the
+        // Compose focus bridge and moved focus on the screen behind, and the triggers, View/Menu
+        // and the right stick scrolled that screen or moved focus into its sidebar.
+        if (modalOverlayOpen || overlayNodes.isNotEmpty()) {
+            return handleOverlayEvent(event)
+        }
+
         return when (event) {
             is ControllerEvent.Navigate -> handleNavigate(event.direction)
             is ControllerEvent.ButtonPressed -> handleButtonPressed(event.button)
@@ -1814,6 +1822,37 @@ object ControllerFocusEngine {
             is ControllerEvent.AnalogScroll -> handleAnalogScroll(event.dx, event.dy).also { scrolled ->
                 if (scrolled) analogScrolledSinceFocus = true
             }
+        }
+    }
+
+    /**
+     * Input while an engine overlay is open; none of it may reach the screen behind. Directions and
+     * A the rows do not use are consumed too, except inside a Compose modal: there the focus bridge
+     * works on the modal's own focus owner, and reaches rows scrolled out of a long sheet.
+     */
+    private fun handleOverlayEvent(event: ControllerEvent): Boolean {
+        val insideComposeModal = composeModals.isNotEmpty()
+        return when (event) {
+            is ControllerEvent.Navigate -> handleNavigate(event.direction) || !insideComposeModal
+            is ControllerEvent.ButtonPressed -> when (event.button) {
+                XboxButton.A,
+                XboxButton.DPadUp,
+                XboxButton.DPadDown,
+                XboxButton.DPadLeft,
+                XboxButton.DPadRight,
+                -> handleButtonPressed(event.button) || !insideComposeModal
+                // Unhandled, B still closes the overlay through the platform back handler.
+                XboxButton.B -> handleButtonPressed(event.button)
+                XboxButton.X -> {
+                    _focusedNodeId.value?.let { nodes[it] }
+                        ?.takeIf { it.zone == ControllerFocusZone.Overlay && it.isVisibleAndValid }
+                        ?.onSecondaryAction?.invoke()
+                    true
+                }
+                else -> true
+            }
+            is ControllerEvent.ButtonReleased -> false
+            is ControllerEvent.AnalogScroll -> true
         }
     }
 
