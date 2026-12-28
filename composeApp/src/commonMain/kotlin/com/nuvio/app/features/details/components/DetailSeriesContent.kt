@@ -74,6 +74,7 @@ import com.nuvio.app.core.ui.backdropControlColor
 import com.nuvio.app.core.ui.nuvioCardDepth
 import com.nuvio.app.core.ui.ShelfRow
 import com.nuvio.app.core.ui.nuvioFocusBorder
+import com.nuvio.app.features.details.detailsEntryFocus
 import com.nuvio.app.core.ui.nuvioHorizontalScrollBleed
 import com.nuvio.app.core.ui.posterCardClickable
 import com.nuvio.app.core.ui.secondaryClick
@@ -855,6 +856,7 @@ private fun EpisodeHorizontalCard(
                 fallbackBorderAlpha = 0.12f,
             )
             .nuvioFocusBorder(cardShape)
+            .detailsEntryFocus(video)
             .posterCardClickable(
                 onClick = onClick,
                 onLongClick = onLongPress,
@@ -1251,6 +1253,7 @@ private fun EpisodeListCard(
                 shape = cardShape,
             )
             .nuvioFocusBorder(cardShape)
+            .detailsEntryFocus(video)
             .posterCardClickable(
                 onClick = onClick,
                 onLongClick = onLongPress,

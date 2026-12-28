@@ -17,6 +17,7 @@
 package com.nuvio.app.controller
 
 import co.touchlab.kermit.Logger
+import com.nuvio.app.features.gamepad.GamepadRouter
 import com.nuvio.app.features.player.desktop.AwtNativeViewResolver
 import com.nuvio.app.features.player.desktop.DesktopHostOs
 import com.sun.jna.Library
@@ -42,6 +43,10 @@ internal object DesktopControllerInput {
     private const val RESCAN_INTERVAL_MS = 1_000L
     private const val REPEAT_FIRST_DELAY_MS = 320L
     private const val REPEAT_INTERVAL_MS = 105L
+    private const val REPEAT_FAST_AFTER_MS = 1_000L
+    private const val REPEAT_FAST_INTERVAL_MS = 70L
+    private const val REPEAT_FASTEST_AFTER_MS = 2_000L
+    private const val REPEAT_FASTEST_INTERVAL_MS = 40L
 
     /**
      * Left stick -> focus direction. Two thresholds give the stick hysteresis: a direction starts
@@ -88,6 +93,17 @@ internal object DesktopControllerInput {
         ControllerManager.updateConnectedCount(0)
     }
 
+    /** False where directions do not move through a page: the player, on-screen keyboard and power menu. */
+    private fun isBrowsing(): Boolean =
+        !GamepadRouter.ownsDirections &&
+            ControllerManager.screenContext.value.screenType != ControllerScreenType.Player
+
+    /** One failed event must not end the polling thread: nothing restarts it, so every pad would go dead. */
+    private fun dispatchSafely(event: ControllerEvent) {
+        runCatching { ControllerManager.dispatchEvent(event) }
+            .onFailure { log.e(it) { "controller event failed: $event" } }
+    }
+
     // ------------------------------------------------------------------ shared state machine
 
     /**
@@ -98,7 +114,8 @@ internal object DesktopControllerInput {
      * second controller look dead until the first one was touched.
      */
     internal class PadState(
-        private val dispatch: (ControllerEvent) -> Unit = ControllerManager::dispatchEvent,
+        private val accelerate: () -> Boolean = { true },
+        private val dispatch: (ControllerEvent) -> Unit = ::dispatchSafely,
     ) {
         private val heldDirections = HashMap<ControllerDirection, Long>()
         private val repeatAt = HashMap<ControllerDirection, Long>()
@@ -127,7 +144,7 @@ internal object DesktopControllerInput {
                         repeatAt[direction] = now + REPEAT_FIRST_DELAY_MS
                         dispatch(ControllerEvent.Navigate(direction, isRepeat = false))
                     } else if (now >= (repeatAt[direction] ?: Long.MAX_VALUE)) {
-                        repeatAt[direction] = now + REPEAT_INTERVAL_MS
+                        repeatAt[direction] = now + repeatInterval(direction, heldMs = now - previous)
                         dispatch(ControllerEvent.Navigate(direction, isRepeat = true))
                     }
                 } else {
@@ -147,6 +164,19 @@ internal object DesktopControllerInput {
                 } else if (!pressed && heldButtons.remove(button)) {
                     dispatch(ControllerEvent.ButtonReleased(button))
                 }
+            }
+        }
+
+        /**
+         * The longer a direction is held, the faster it repeats. Up and Down stop at the middle
+         * speed: each step moves a whole row and scrolls the page, which cannot keep up with more.
+         */
+        private fun repeatInterval(direction: ControllerDirection, heldMs: Long): Long {
+            val horizontal = direction == ControllerDirection.Left || direction == ControllerDirection.Right
+            return when {
+                heldMs < REPEAT_FAST_AFTER_MS || !accelerate() -> REPEAT_INTERVAL_MS
+                horizontal && heldMs >= REPEAT_FASTEST_AFTER_MS -> REPEAT_FASTEST_INTERVAL_MS
+                else -> REPEAT_FAST_INTERVAL_MS
             }
         }
 
@@ -177,7 +207,7 @@ internal object DesktopControllerInput {
 
     /** Right-stick scrolling, shared by all pads (the strongest deflection wins). */
     internal class AnalogScrollState(
-        private val dispatch: (ControllerEvent) -> Unit = ControllerManager::dispatchEvent,
+        private val dispatch: (ControllerEvent) -> Unit = ::dispatchSafely,
     ) {
         private var lastSentAt = 0L
         private var waitForCenter = false
@@ -395,7 +425,7 @@ internal object DesktopControllerInput {
     private fun runXInputLoop() {
         val xinput = loadXInput() ?: return
         val state = XInputState()
-        val input = PadState()
+        val input = PadState(accelerate = ::isBrowsing)
         val pads = listOf(input)
         val analog = AnalogScrollState()
         val gate = ForegroundGate()
@@ -824,7 +854,7 @@ internal object DesktopControllerInput {
                         val opened = runCatching { sdl.SDL_GameControllerOpen(index) }.getOrNull() ?: continue
                         controllers[key] = opened
                         ControllerManager.updateConnectedCount(controllers.size)
-                        padStates[key] = PadState()
+                        padStates[key] = PadState(accelerate = ::isBrowsing)
                         val name = runCatching { sdl.SDL_GameControllerName(opened) }.getOrNull()
                         log.i { "controller connected (instance $key): ${name ?: "unknown"}" }
                         ControllerManager.updateConnectedCount(controllers.size)
@@ -847,7 +877,7 @@ internal object DesktopControllerInput {
                         var ay = 0f
 
                         controllers.forEach { (instanceId, pad) ->
-                            val padState = padStates.getOrPut(instanceId) { PadState() }
+                            val padState = padStates.getOrPut(instanceId) { PadState(accelerate = ::isBrowsing) }
                             val directions = HashSet<ControllerDirection>()
                             val buttons = HashSet<XboxButton>()
 

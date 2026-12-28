@@ -162,6 +162,7 @@ internal fun PlayerScreenRuntime.BindPlayerRuntimeEffects() {
         isUserExplicitAudioSelection = false
         isUserExplicitSubtitleSelection = false
         hasScannedTextTracksOnce = false
+        embeddedSubtitleWaitMark = null
         selectedSubtitleIndex = -1
         selectedAddonSubtitleId = null
         useCustomSubtitles = false
@@ -259,6 +260,11 @@ internal fun PlayerScreenRuntime.BindPlayerRuntimeEffects() {
     LaunchedEffect(playbackSession.videoId) {
         subtitleDelayMs = PlayerTrackPreferenceStorage.loadSubtitleDelayMs(playbackSession.videoId) ?: 0
         subtitleAutoSyncState = SubtitleAutoSyncUiState()
+    }
+
+    // Applied when the player is ready and again once it has loaded, for engines that reset it on load.
+    LaunchedEffect(playerController, activePlaybackKey, parentMetaId, initialLoadCompleted) {
+        restoreRememberedPlaybackSpeed()
     }
 
     LaunchedEffect(playerController, subtitleDelayMs) {

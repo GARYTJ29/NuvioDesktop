@@ -143,6 +143,16 @@ object ControllerManager {
     private val _unhandledEvents = MutableSharedFlow<ControllerEvent>(extraBufferCapacity = 64)
     val unhandledEvents: SharedFlow<ControllerEvent> = _unhandledEvents.asSharedFlow()
 
+    @Volatile
+    private var latestRepeat: ControllerEvent.Navigate? = null
+
+    /**
+     * True for a held-direction repeat that a newer one has replaced. The focus bridge skips these,
+     * so repeats that queued up during a slow frame do not keep moving focus after the release.
+     */
+    fun isSupersededRepeat(event: ControllerEvent.Navigate): Boolean =
+        event.isRepeat && event !== latestRepeat
+
     fun notifyControllerInput(): Boolean {
         notifyNavigationInput()
         val transitioned = !_isControllerActive.value
@@ -210,6 +220,7 @@ object ControllerManager {
         }
         val handledByEngine = ControllerFocusEngine.handleEvent(event)
         if (!handledByEngine) {
+            if (event is ControllerEvent.Navigate && event.isRepeat) latestRepeat = event
             _events.tryEmit(event)
             _unhandledEvents.tryEmit(event)
         } else if (event is ControllerEvent.ButtonPressed || event is ControllerEvent.Navigate) {

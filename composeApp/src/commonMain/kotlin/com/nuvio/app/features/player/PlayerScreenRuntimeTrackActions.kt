@@ -124,7 +124,12 @@ internal fun PlayerScreenRuntime.restorePersistedTrackPreferenceIfNeeded(): Bool
             isUserExplicitSubtitleSelection = true
         }
         PersistedSubtitleSelectionType.INTERNAL -> {
-            if (subtitleTracks.isNotEmpty()) {
+            if (subtitleTracks.isEmpty()) {
+                // Not listed yet: hold the automatic pick back for a moment, and keep the restore open so
+                // the remembered track still wins if it is listed later.
+                return !isWaitingForEmbeddedSubtitles()
+            }
+            if (!isUserExplicitSubtitleSelection) {
                 val restoredSubtitleIndex = findPersistedSubtitleTrackIndex(subtitleTracks, preference)
                 if (restoredSubtitleIndex >= 0) {
                     if (useCustomSubtitles) {
@@ -157,11 +162,14 @@ internal fun PlayerScreenRuntime.restorePersistedTrackPreferenceIfNeeded(): Bool
                     }
                     preferredSubtitleSelectionApplied = true
                     isUserExplicitSubtitleSelection = true
-                } else if (belongsToCurrentItem) {
+                } else {
+                    // Another episode: its URL differs, so look for the same add-on and language in this
+                    // episode's list, and wait for that list before anything else is picked.
                     val fetchKey = addonSubtitleFetchKey.takeUnless {
                         activeSourceUrl.startsWith("file:") && externalSubtitles.isNotEmpty()
                     }
-                    if (fetchKey != null && autoFetchedAddonSubtitlesForKey != fetchKey) return false
+                    val fetchedKey = autoFetchedAddonSubtitlesForKey?.removeSuffix("|p2p")
+                    if (fetchKey != null && fetchedKey != fetchKey && !isNetworkOffline()) return false
 
                     val subtitle = findPersistedAddonSubtitle(addonSubtitles, preference)
                     val canRestoreWhileLoading = subtitle != null && (
@@ -174,7 +182,9 @@ internal fun PlayerScreenRuntime.restorePersistedTrackPreferenceIfNeeded(): Bool
                         selectedAddonSubtitleId = subtitle.selectionKey
                         selectedSubtitleIndex = -1
                         useCustomSubtitles = true
-                        playerController?.setSubtitleUri(subtitle.url)
+                        if (!maybeAutoSyncRestoredSubtitleAtStart(subtitle.url)) {
+                            playerController?.setSubtitleUri(subtitle.url)
+                        }
                         preferredSubtitleSelectionApplied = true
                         isUserExplicitSubtitleSelection = true
                     } else {
@@ -182,10 +192,6 @@ internal fun PlayerScreenRuntime.restorePersistedTrackPreferenceIfNeeded(): Bool
                         selectedSubtitleIndex = -1
                         useCustomSubtitles = false
                     }
-                } else {
-                    selectedAddonSubtitleId = null
-                    selectedSubtitleIndex = -1
-                    useCustomSubtitles = false
                 }
             }
         }
@@ -228,6 +234,44 @@ internal fun PlayerScreenRuntime.refreshTracks() {
     applyPendingEngineSwitchTrackPreference()
 }
 
+/** The engine can start playback before it lists the embedded subtitles, so an empty list is not final at first. */
+private fun PlayerScreenRuntime.isWaitingForEmbeddedSubtitles(): Boolean {
+    if (subtitleTracks.isNotEmpty()) return false
+    if (!hasScannedTextTracksOnce) return true
+    val waitingSince = embeddedSubtitleWaitMark ?: trackClock.markNow().also { embeddedSubtitleWaitMark = it }
+    return waitingSince.elapsedNow() < embeddedSubtitleWait
+}
+
+private fun SubtitleAutoSelectionPlan.targetPosition(track: SubtitleTrack): Int {
+    val trackVariant = SubtitleLanguageMatching.detectTrackLanguageVariant(
+        language = track.language,
+        name = track.label,
+        trackId = track.id,
+    )
+    return targets.indexOfFirst { target ->
+        trackVariant == SubtitleLanguageMatching.normalizeLanguageCode(target) ||
+            SubtitleLanguageMatching.matchesLanguageCode(trackVariant, target)
+    }
+}
+
+/** True when [candidate] should replace the automatic choice made before it was listed. */
+private fun PlayerScreenRuntime.embeddedSubtitleOutranksCurrent(
+    candidate: SubtitleTrack,
+    plan: SubtitleAutoSelectionPlan,
+): Boolean {
+    fun rank(position: Int) = if (position >= 0) position else plan.targets.size
+    val candidateRank = rank(plan.targetPosition(candidate))
+    val currentTrack = subtitleTracks.firstOrNull { it.index == selectedSubtitleIndex }
+    if (selectedAddonSubtitleId == null && currentTrack != null) {
+        return candidateRank < rank(plan.targetPosition(currentTrack))
+    }
+    val addonLanguage = selectedAddonSubtitle?.language ?: return true
+    // Embedded subtitles win over an add-on in the same language.
+    return candidateRank <= rank(
+        plan.targets.indexOfFirst { SubtitleLanguageMatching.matchesLanguageCode(addonLanguage, it) },
+    )
+}
+
 private fun PlayerScreenRuntime.tryAutoSelectPreferredSubtitleFromAvailableTracks(
     preferredAudioTargets: List<String>,
 ) {
@@ -248,7 +292,25 @@ private fun PlayerScreenRuntime.tryAutoSelectPreferredSubtitleFromAvailableTrack
             deviceLanguages = DeviceLanguagePreferences.preferredLanguageCodes(),
         )
     }
-    if (preferredSubtitleSelectionApplied) {
+    val selectedAudioTrack = audioTracks.firstOrNull { track -> track.index == selectedAudioIndex }
+        ?: audioTracks.firstOrNull { it.isSelected }
+    val selectionPlan = resolveSubtitleAutoSelectionPlan(
+        selectedAudioTrack = selectedAudioTrack,
+        preferredAudioTargets = preferredAudioTargets,
+        preferredSubtitleTargets = preferredSubtitleTargets,
+        useForcedSubtitles = subtitleStyle.useForcedSubtitles,
+    )
+    val internalIndex = selectionPlan?.let { plan ->
+        findPreferredSubtitleTrackIndex(
+            tracks = subtitleTracks,
+            targets = plan.targets,
+            mode = plan.mode,
+            selectedAudioTrack = selectedAudioTrack,
+        )
+    } ?: -1
+    val lateEmbeddedSubtitleWins = selectionPlan != null && internalIndex >= 0 &&
+        embeddedSubtitleOutranksCurrent(subtitleTracks[internalIndex], selectionPlan)
+    if (preferredSubtitleSelectionApplied && !lateEmbeddedSubtitleWins) {
         // Addon subtitles can arrive after the first pass settled on a lower-ranked language or on none;
         // run the selection again when one ranks higher than the current choice.
         fun targetRank(language: String?): Int {
@@ -272,14 +334,6 @@ private fun PlayerScreenRuntime.tryAutoSelectPreferredSubtitleFromAvailableTrack
         if (isLoadingAddonSubtitles && bestAddonRank > 0) return
     }
 
-    val selectedAudioTrack = audioTracks.firstOrNull { track -> track.index == selectedAudioIndex }
-        ?: audioTracks.firstOrNull { it.isSelected }
-    val selectionPlan = resolveSubtitleAutoSelectionPlan(
-        selectedAudioTrack = selectedAudioTrack,
-        preferredAudioTargets = preferredAudioTargets,
-        preferredSubtitleTargets = preferredSubtitleTargets,
-        useForcedSubtitles = subtitleStyle.useForcedSubtitles,
-    )
     if (selectionPlan == null) {
         disableAutomaticSubtitleSelection()
         return
@@ -290,24 +344,8 @@ private fun PlayerScreenRuntime.tryAutoSelectPreferredSubtitleFromAvailableTrack
         return
     }
 
-    val internalIndex = findPreferredSubtitleTrackIndex(
-        tracks = subtitleTracks,
-        targets = selectionPlan.targets,
-        mode = selectionPlan.mode,
-        selectedAudioTrack = selectedAudioTrack,
-    )
     if (internalIndex >= 0 && hasScannedTextTracksOnce) {
-        val matchedTrack = subtitleTracks[internalIndex]
-        val trackVariant = SubtitleLanguageMatching.detectTrackLanguageVariant(
-            language = matchedTrack.language,
-            name = matchedTrack.label,
-            trackId = matchedTrack.id,
-        )
-        val matchedTargetPosition = selectionPlan.targets.indexOfFirst { target ->
-            val normalizedTarget = SubtitleLanguageMatching.normalizeLanguageCode(target)
-            trackVariant == normalizedTarget ||
-                SubtitleLanguageMatching.matchesLanguageCode(trackVariant, target)
-        }
+        val matchedTargetPosition = selectionPlan.targetPosition(subtitleTracks[internalIndex])
         if (matchedTargetPosition > 0 && isLoadingAddonSubtitles) {
             return
         }
@@ -339,6 +377,8 @@ private fun PlayerScreenRuntime.tryAutoSelectPreferredSubtitleFromAvailableTrack
         }
         return
     }
+
+    if (!preferredSubtitleSelectionApplied && isWaitingForEmbeddedSubtitles()) return
 
     if (selectionPlan.mode == SubtitleAutoSelectionMode.FORCED_ONLY) {
         val requiredForcedTarget = selectionPlan.targets.firstOrNull() ?: return

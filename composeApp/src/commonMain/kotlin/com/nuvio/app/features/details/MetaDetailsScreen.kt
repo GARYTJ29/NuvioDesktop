@@ -55,6 +55,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -264,6 +266,8 @@ fun MetaDetailsScreen(
     val uiState by MetaDetailsRepository.uiState.collectAsStateWithLifecycle()
     val displayedMeta = uiState.meta?.takeIf { it.type == type && it.id == id }
         ?: MetaDetailsRepository.peek(type, id)
+    val loadingFocus = remember(type, id) { DetailsLoadingFocus() }
+    if (displayedMeta == null) SideEffect { loadingFocus.waited = true }
     val metaScreenSettingsUiState by remember {
         MetaScreenSettingsRepository.ensureLoaded()
         MetaScreenSettingsRepository.uiState
@@ -1389,7 +1393,14 @@ fun MetaDetailsScreen(
                                     .background(scrolledBackgroundColor),
                             )
                         }
-                        CompositionLocalProvider(LocalOnBackdrop provides backgroundMode.usesBackdropBackground) {
+                        val entryFocus = rememberDetailsEntryFocus(
+                            loading = loadingFocus,
+                            episode = focusedEpisode.takeIf { hasEpisodes },
+                        )
+                        CompositionLocalProvider(
+                            LocalOnBackdrop provides backgroundMode.usesBackdropBackground,
+                            LocalDetailsEntryFocus provides entryFocus,
+                        ) {
                             LazyColumn(
                                 state = listState,
                                 modifier = Modifier
@@ -2082,10 +2093,12 @@ fun MetaDetailsScreen(
                 }
                 NuvioBackButton(
                     onClick = onBack,
-                    modifier = Modifier.padding(
-                        start = loadingBackButtonStartPadding,
-                        top = loadingBackButtonTopPadding,
-                    ),
+                    modifier = Modifier
+                        .onFocusChanged { if (it.isFocused) loadingFocus.backFocused = true }
+                        .padding(
+                            start = loadingBackButtonStartPadding,
+                            top = loadingBackButtonTopPadding,
+                        ),
                     containerColor = if (isDesktop) Color.Black.copy(alpha = 0.34f) else Color.Transparent,
                     showContainerOnDesktop = isDesktop,
                     contentColor = MaterialTheme.colorScheme.onBackground,

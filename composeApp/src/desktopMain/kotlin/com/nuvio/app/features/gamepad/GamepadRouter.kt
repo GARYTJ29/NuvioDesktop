@@ -1,5 +1,6 @@
 package com.nuvio.app.features.gamepad
 
+import co.touchlab.kermit.Logger
 import com.nuvio.app.controller.ControllerDirection
 import com.nuvio.app.controller.ControllerEvent
 import com.nuvio.app.controller.ControllerFocusEngine
@@ -24,6 +25,7 @@ import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.controller_connected
 import org.jetbrains.compose.resources.getString
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.swing.SwingUtilities
 
 internal interface GamepadInputHandler {
@@ -42,9 +44,9 @@ internal interface GamepadInputHandler {
  * shortcuts and LS for fullscreen. Everything else goes on to the spatial engine
  * untouched, which owns browsing, the focus ring and the hint toolbar.
  *
- * The engine's poller calls [intercept] on its own thread; input taken here is
- * handled on the Swing (Compose UI) thread, and anything no handler uses is
- * passed back to the engine from there.
+ * The poller calls [intercept] on its own thread. All input is then handled on
+ * the Swing (Compose UI) thread, the engine's included: its focus stops are
+ * added and removed there as rows compose, so it must not read them from the poller.
  */
 internal object GamepadRouter {
     private val overlays = CopyOnWriteArrayList<GamepadInputHandler>()
@@ -108,6 +110,11 @@ internal object GamepadRouter {
     private var lbPending = false
     private val repeatJobs = HashMap<GamepadButton, Job>()
     private var lastActivityAt = 0L
+
+    private val log = Logger.withTag("GamepadRouter")
+
+    /** Set while a held-direction repeat waits for the Swing thread. */
+    private val repeatQueued = AtomicBoolean(false)
 
     private var installed = false
 
@@ -178,7 +185,8 @@ internal object GamepadRouter {
                     SwingUtilities.invokeLater { repeatJobs.remove(button)?.cancel() }
                 }
             }
-            return false
+            postToEngine(event)
+            return true
         }
         val lb = lbHeld
         val rb = rbHeld
@@ -186,8 +194,28 @@ internal object GamepadRouter {
         return true
     }
 
+    /**
+     * Hands [event] to the engine on the Swing thread. At most one held-direction repeat waits
+     * there, so repeats do not pile up behind a slow frame and keep moving focus after the release.
+     */
+    internal fun postToEngine(
+        event: ControllerEvent,
+        dispatch: (ControllerEvent) -> Unit = ControllerManager::dispatchToEngine,
+    ) {
+        val isRepeat = event is ControllerEvent.Navigate && event.isRepeat
+        if (isRepeat && !repeatQueued.compareAndSet(false, true)) return
+        SwingUtilities.invokeLater {
+            if (isRepeat) repeatQueued.set(false)
+            runCatching { dispatch(event) }
+                .onFailure { log.e(it) { "controller event failed: $event" } }
+        }
+    }
+
+    /** True while the player or an overlay (on-screen keyboard, power menu) takes the directions. */
+    val ownsDirections: Boolean get() = overlays.isNotEmpty() || activePlayer() != null
+
     private fun isOurs(event: ControllerEvent): Boolean {
-        if (overlays.isNotEmpty() || activePlayer() != null) return true
+        if (ownsDirections) return true
         return when (event) {
             is ControllerEvent.ButtonPressed -> when (event.button) {
                 XboxButton.LB, XboxButton.LS -> true

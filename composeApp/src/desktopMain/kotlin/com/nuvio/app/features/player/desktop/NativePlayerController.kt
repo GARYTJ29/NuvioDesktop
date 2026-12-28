@@ -141,6 +141,7 @@ internal class NativePlayerController(
     private var currentVolumeLevel = rememberedVolumeLevel.coerceDesktopPlayerVolumeLevel()
     private var pendingSubtitleDelayMs: Int? = null
     private var pendingSubtitleStyle: SubtitleStyleState? = null
+    @Volatile private var rememberedPlaybackSpeed: Float? = null
     private var pendingUseLibass: Boolean = false
     private var lastSentControlsStructureKey: NativeControlsStructureKey? = null
     private var onAction: (PlayerControlsAction) -> Boolean = { false }
@@ -493,6 +494,8 @@ internal class NativePlayerController(
                         }
                         DesktopPlayerPictureInPicture.onSurfaceCreated(this)
                         applyRememberedVolume()
+                        // Every source gets a new native player, which starts at normal speed.
+                        rememberedPlaybackSpeed?.let(::applyPlaybackSpeed)
                         updateControls(controlsState)
                         setResizeMode(rememberedResizeMode)
                         if (currentNowPlayingTitle.isNotEmpty() || currentArtworkUrl.isNotEmpty()) {
@@ -840,6 +843,11 @@ internal class NativePlayerController(
             "setPlaybackSpeed" -> {
                 if (onEvent(type, value)) return
                 setPlaybackSpeed(value.toFloat())
+            }
+            // Hold to speed up: a new source must not start at the held speed.
+            "setPlaybackSpeedTemporary" -> {
+                if (onEvent(type, value)) return
+                applyPlaybackSpeed(value.toFloat())
             }
             else -> {
                 val eventHandled = onEvent(type, value)
@@ -1334,6 +1342,11 @@ internal class NativePlayerController(
     }
 
     override fun setPlaybackSpeed(speed: Float) {
+        rememberedPlaybackSpeed = speed
+        applyPlaybackSpeed(speed)
+    }
+
+    private fun applyPlaybackSpeed(speed: Float) {
         log.d { "setPlaybackSpeed speed=$speed handle=$handle" }
         if (sendYouTubeCommand("setSpeed", speed.toDouble())) return
         handle.takeIf { it != 0L }?.let { NativePlayerBridge.setSpeed(it, speed) }

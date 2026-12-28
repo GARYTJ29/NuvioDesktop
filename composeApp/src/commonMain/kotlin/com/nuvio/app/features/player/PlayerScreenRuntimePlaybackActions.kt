@@ -205,6 +205,7 @@ private fun PlayerScreenRuntime.resetTrackSelectionState() {
     preferredSubtitleSelectionApplied = false
     isUserExplicitSubtitleSelection = false
     hasScannedTextTracksOnce = false
+    embeddedSubtitleWaitMark = null
     audioTracks = emptyList()
     subtitleTracks = emptyList()
     selectedSubtitleIndex = -1

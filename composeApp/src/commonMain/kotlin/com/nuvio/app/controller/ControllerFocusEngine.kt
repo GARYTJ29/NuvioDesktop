@@ -2233,7 +2233,16 @@ object ControllerFocusEngine {
             val currentCenterY = current.boundsInRoot.center.y
             composedRows.indices.minByOrNull { abs(composedRows[it].centerY - currentCenterY) } ?: 0
         }
-        val currentRow = composedRows[effectiveRowIndex]
+        // No row may be composed, e.g. a header arrow whose cards are not laid out yet. The focused
+        // node then stands in for the row, and the scrolling below brings the next one in.
+        val currentRow = composedRows.getOrNull(effectiveRowIndex) ?: FocusContentRow(
+            top = current.boundsInRoot.top,
+            bottom = current.boundsInRoot.bottom,
+            centerY = current.boundsInRoot.center.y,
+            nodes = listOf(current),
+            groupKey = current.groupKey,
+            rowLazyListState = current.rowLazyListState,
+        )
 
         // 2. Strict Rule for Row Header Chevrons:
         // A row's chevron can be focused when:

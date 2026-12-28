@@ -4303,7 +4303,7 @@ const startSpeedBoost = () => {
   }
   const speedBoostValue = normalizedSpeedBoost();
   showPlayerToast(`${formatSpeedBoostString(speedBoostValue)}x`, { icon: "icon-speed", persistent: true });
-  send("setPlaybackSpeed", speedBoostValue);
+  send("setPlaybackSpeedTemporary", speedBoostValue);
 };
 
 const stopSpeedBoost = () => {
@@ -4318,7 +4318,7 @@ const stopSpeedBoost = () => {
     pausedBeforeSpeedBoosting = false;
     requestPlaybackState("setPlaybackStateQuiet", false);
   }
-  send("setPlaybackSpeed", restoreSpeed);
+  send("setPlaybackSpeedTemporary", restoreSpeed);
   hidePlayerToast();
 };
 

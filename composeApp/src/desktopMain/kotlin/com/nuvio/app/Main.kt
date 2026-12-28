@@ -19,6 +19,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import com.nuvio.app.core.window.DesktopSystemTrayIcon
+import com.nuvio.app.core.window.WindowsStartupForeground
 import com.nuvio.app.core.window.shouldHideWindowToTray
 import org.jetbrains.compose.resources.painterResource
 import org.jetbrains.compose.resources.stringResource
@@ -195,6 +196,7 @@ fun main(args: Array<String>) {
                 // WindowPlacement, so it must be re-applied once the window peer exists.
                 fullscreenController.applyRestoredFullscreenState(window, windowState, wasFullscreenOnLastExit)
             }
+            LaunchedEffect(Unit) { WindowsStartupForeground.claimOnce(window) }
             DisposableEffect(
                 window,
                 appIconState.selected,

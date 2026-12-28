@@ -386,6 +386,7 @@ internal fun PlayerScreenRuntime.selectPlaybackSpeed(speed: Float) {
 
 private fun PlayerScreenRuntime.applyPlaybackSpeed(speed: Float) {
     partyRateNudge = null
+    rememberPlaybackSpeed(speed)
     playerController?.setPlaybackSpeed(speed)
     publishPartyPlayback(rate = speed)
 }

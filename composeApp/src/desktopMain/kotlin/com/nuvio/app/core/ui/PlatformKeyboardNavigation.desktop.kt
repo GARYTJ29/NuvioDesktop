@@ -122,7 +122,11 @@ private fun FocusManager.moveSpatialFocus(direction: ControllerDirection): Boole
         if (ComposePopupFocus.activeNeedsFocus) return moveFocus(FocusDirection.Next)
         return moveFocus(composeDirection)
     }
-    if (moveFocus(composeDirection)) return true
+    if (moveFocus(composeDirection)) {
+        // Focus is on the live screen, so reaching the end of a row must not re-seed it.
+        seededComposeRouteGeneration = ControllerFocusEngine.routeGeneration.value
+        return true
+    }
 
     // Nothing holds Compose focus (e.g. the spatial ring was cleared when a Compose-driven route
     // opened): seed a target immediately, even if this route was already seeded once.
@@ -283,6 +287,7 @@ actual fun PlatformKeyboardNavigationHost() {
         ControllerManager.unhandledEvents.collect { event ->
             when (event) {
                 is ControllerEvent.Navigate -> {
+                    if (ControllerManager.isSupersededRepeat(event)) return@collect
                     ControllerManager.notifyNavigationInput()
                     val moved = activeFocusManager().moveSpatialFocus(event.direction)
                     if (moved) {

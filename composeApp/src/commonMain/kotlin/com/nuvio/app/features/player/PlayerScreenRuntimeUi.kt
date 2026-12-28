@@ -1136,6 +1136,11 @@ internal fun PlayerScreenRuntime.handlePlayerControlsEvent(type: String, value: 
             }
         }
         "setPlaybackSpeed" -> {
+            rememberPlaybackSpeed(value.toFloat())
+            if (!isPartySynced) return false
+            selectPlaybackSpeed(value.toFloat())
+        }
+        "setPlaybackSpeedTemporary" -> {
             if (!isPartySynced) return false
             selectPlaybackSpeed(value.toFloat())
         }

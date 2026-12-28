@@ -57,6 +57,7 @@ import com.nuvio.app.controller.rememberIsControllerNavigationActive
 import com.nuvio.app.core.ui.AppIconResource
 import com.nuvio.app.core.ui.appIconPainter
 import com.nuvio.app.core.ui.nuvioFocusBorder
+import com.nuvio.app.features.details.detailsEntryFocus
 import com.nuvio.app.core.ui.secondaryClick
 import com.nuvio.app.core.ui.backdropControlColor
 import com.nuvio.app.isDesktop
@@ -132,6 +133,7 @@ fun DetailActionButtons(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .detailsEntryFocus()
                         .combinedClickable(
                             enabled = playEnabled,
                             onClick = {

@@ -137,7 +137,8 @@ data class SubtitleStyleState(
     val fontSizeSp: Int = 18,
     val bottomOffset: Int = 20,
     val stripSdh: Boolean = false,
-    val useForcedSubtitles: Boolean = true,
+    // Off on desktop: with it on, audio in the preferred subtitle language hides regular subtitles.
+    val useForcedSubtitles: Boolean = !isDesktop,
     val showOnlyPreferredLanguages: Boolean = false,
     val appearance: SubtitleAppearance = SubtitleAppearance(),
 ) {

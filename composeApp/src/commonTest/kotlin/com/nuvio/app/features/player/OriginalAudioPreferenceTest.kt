@@ -8,6 +8,7 @@ import com.nuvio.app.features.tmdb.TmdbMetadataService
 import com.nuvio.app.features.tmdb.TmdbSettings
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.time.Duration
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -448,6 +449,7 @@ class OriginalAudioPreferenceTest {
             secondaryPreferredSubtitleLanguage = "es",
         )
         preferredSubtitleSelectionApplied = false
+        embeddedSubtitleWait = Duration.ZERO
     }
 
     private fun reportRequestedOriginalSelection(runtime: PlayerScreenRuntime, controller: RecordingController) {

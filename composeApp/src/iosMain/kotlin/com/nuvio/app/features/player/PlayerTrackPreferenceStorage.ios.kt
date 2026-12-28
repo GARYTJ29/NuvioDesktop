@@ -18,6 +18,7 @@ internal actual object PlayerTrackPreferenceStorage {
     private const val subtitleIsForcedKey = "subtitle_is_forced"
     private const val subtitleDelayMsKey = "subtitle_delay_ms"
     private const val audioDelayMsKey = "audio_delay_ms"
+    private const val playbackSpeedsKey = "playback_speeds"
 
     actual fun load(contentId: String): PersistedPlayerTrackPreference? {
         val id = contentId.normalizedStorageId() ?: return null
@@ -107,6 +108,13 @@ internal actual object PlayerTrackPreferenceStorage {
         } else {
             defaults.setInteger(delayMs.coerceIn(AUDIO_DELAY_MIN_MS, AUDIO_DELAY_MAX_MS).toLong(), forKey = key)
         }
+    }
+
+    actual fun loadPlaybackSpeeds(): String? =
+        NSUserDefaults.standardUserDefaults.stringForKey(ProfileScopedKey.of(playbackSpeedsKey))
+
+    actual fun savePlaybackSpeeds(speeds: String) {
+        NSUserDefaults.standardUserDefaults.setObject(speeds, forKey = ProfileScopedKey.of(playbackSpeedsKey))
     }
 
     private fun loadString(field: String, contentId: String): String? =
