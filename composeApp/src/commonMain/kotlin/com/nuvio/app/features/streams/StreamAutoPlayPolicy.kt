@@ -11,8 +11,10 @@ internal fun PlayerSettingsUiState.withForcedAutoPlay(): PlayerSettingsUiState {
         StreamAutoPlayMode.MANUAL -> false
         StreamAutoPlayMode.FIRST_STREAM -> true
         StreamAutoPlayMode.REGEX_MATCH -> StreamAutoPlayPolicy.isRegexSelectionConfigured(streamAutoPlayRegex)
+        StreamAutoPlayMode.SMART_RANKING -> true
     }
-    val internal = copy(externalPlayerEnabled = false)
+    // Nothing is asked before it plays, so the pick is not shown first either.
+    val internal = copy(externalPlayerEnabled = false, smartRanking = smartRanking.copy(countdownSeconds = 0))
     return if (hasOwnRules) {
         internal
     } else {
@@ -26,6 +28,17 @@ internal fun PlayerSettingsUiState.withForcedAutoPlay(): PlayerSettingsUiState {
     }
 }
 
+/** Whether the source list stays on screen and the pick is announced before it plays. */
+internal val PlayerSettingsUiState.showsSmartPick: Boolean
+    get() = streamAutoPlayMode == StreamAutoPlayMode.SMART_RANKING && smartRanking.countdownSeconds > 0
+
+internal fun PlayerSettingsUiState.smartRankingContext(type: String?, episodeTitle: String?): SmartRankingContext =
+    SmartRankingContext(
+        settings = smartRanking,
+        isMovie = type.equals("movie", ignoreCase = true),
+        episodeName = episodeTitle,
+    )
+
 object StreamAutoPlayPolicy {
     fun isEffectivelyEnabled(settings: PlayerSettingsUiState): Boolean {
         if (settings.streamReuseLastLinkEnabled) return true
@@ -35,6 +48,7 @@ object StreamAutoPlayPolicy {
             StreamAutoPlayMode.MANUAL -> false
             StreamAutoPlayMode.FIRST_STREAM -> true
             StreamAutoPlayMode.REGEX_MATCH -> isRegexSelectionConfigured(settings.streamAutoPlayRegex)
+            StreamAutoPlayMode.SMART_RANKING -> true
         }
     }
 

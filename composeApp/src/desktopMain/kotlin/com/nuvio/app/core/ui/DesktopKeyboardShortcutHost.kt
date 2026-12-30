@@ -67,4 +67,6 @@ private fun KeyEvent.isBackBackspace(): Boolean =
     keyCode == KeyEvent.VK_BACK_SPACE &&
         modifiersEx == 0 &&
         !GamepadRouter.isTextFieldFocused &&
+        // The find bar sits outside the app content whose text input GamepadRouter tracks.
+        !FindInPage.isFieldFocused &&
         !(FindInPage.isPlayerActive() && DesktopEscapeShortcut.hasModalHandler)

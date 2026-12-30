@@ -5,7 +5,9 @@ import com.nuvio.app.features.player.PlayerSettingsUiState
 import com.nuvio.app.features.streams.AddonStreamGroup
 import com.nuvio.app.features.streams.StreamAutoPlayMode
 import com.nuvio.app.features.streams.StreamAutoPlaySelector
+import com.nuvio.app.features.streams.SmartRankingContext
 import com.nuvio.app.features.streams.StreamItem
+import com.nuvio.app.features.streams.smartRankingContext
 import com.nuvio.app.features.streams.epochMs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
@@ -23,6 +25,7 @@ object DirectDebridStreamPreparer {
         episode: Int?,
         playerSettings: PlayerSettingsUiState,
         installedAddonNames: Set<String>,
+        smartRanking: SmartRankingContext = defaultSmartRanking(playerSettings, season),
         onPrepared: (original: StreamItem, prepared: StreamItem) -> Unit,
     ) {
         val settings = DebridSettingsRepository.snapshot()
@@ -34,6 +37,7 @@ object DirectDebridStreamPreparer {
             limit = limit,
             playerSettings = playerSettings,
             installedAddonNames = installedAddonNames,
+            smartRanking = smartRanking,
         )
         for (stream in candidates) {
             DirectDebridPlaybackResolver.cachedPlayableStream(stream, season, episode)?.let { cached ->
@@ -63,11 +67,15 @@ object DirectDebridStreamPreparer {
         }
     }
 
+    private fun defaultSmartRanking(settings: PlayerSettingsUiState, season: Int?): SmartRankingContext =
+        settings.smartRankingContext(type = if (season == null) "movie" else "series", episodeTitle = null)
+
     internal fun prioritizeCandidates(
         streams: List<StreamItem>,
         limit: Int,
         playerSettings: PlayerSettingsUiState,
         installedAddonNames: Set<String>,
+        smartRanking: SmartRankingContext = SmartRankingContext(playerSettings.smartRanking),
     ): List<StreamItem> {
         if (limit <= 0) return emptyList()
         val candidates = streams
@@ -88,6 +96,7 @@ object DirectDebridStreamPreparer {
             installedAddonNames = installedAddonNames,
             selectedAddons = playerSettings.streamAutoPlaySelectedAddons,
             selectedPlugins = playerSettings.streamAutoPlaySelectedPlugins,
+            smartRanking = smartRanking,
         )
         if (autoPlaySelection?.let { it.isAddonDebridCandidate && (it.isDirectDebridStream || it.isCachedDebridTorrentStream) } == true) {
             candidates.firstOrNull { it.preparationKey() == autoPlaySelection.preparationKey() }

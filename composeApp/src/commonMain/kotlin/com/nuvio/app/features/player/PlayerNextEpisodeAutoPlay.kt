@@ -16,6 +16,8 @@ import com.nuvio.app.features.streams.StreamAutoPlayMode
 import com.nuvio.app.features.streams.StreamAutoPlaySelector
 import com.nuvio.app.features.streams.StreamAutoPlaySource
 import com.nuvio.app.features.streams.StreamItem
+import com.nuvio.app.features.streams.StreamLinkProbe
+import com.nuvio.app.features.streams.smartRankingContext
 import com.nuvio.app.features.usenet.UsenetPlayback
 import com.nuvio.app.features.watching.domain.isShortPlaceholderDuration
 import kotlinx.coroutines.CompletableDeferred
@@ -188,7 +190,12 @@ internal fun CoroutineScope.launchPlayerNextEpisodeAutoPlay(
             .toSet() + UsenetPlayback.autoPlayAddonNames()
         val debridSettings = DebridSettingsRepository.snapshot()
 
-        val timeoutSeconds = settings.streamAutoPlayTimeoutSeconds
+        val smartRanking = settings.smartRankingContext(type, nextVideo.title)
+        val timeoutSeconds = if (effectiveMode == StreamAutoPlayMode.SMART_RANKING) {
+            settings.smartRanking.maxWaitSeconds
+        } else {
+            settings.streamAutoPlayTimeoutSeconds
+        }
         var autoSelectTriggered = false
         var selectedStream: StreamItem? = null
         val autoSelectSettled = CompletableDeferred<Unit>()
@@ -224,6 +231,7 @@ internal fun CoroutineScope.launchPlayerNextEpisodeAutoPlay(
                 bingeGroupOnly = bingeGroupOnlyManualMode,
                 debridEnabled = debridSettings.canResolvePlayableLinks,
                 activeResolverProviderId = debridSettings.activeResolverProviderId,
+                smartRanking = smartRanking,
             )
 
         fun tryBingeGroupOnly(streams: List<StreamItem>): StreamItem? {
@@ -241,6 +249,7 @@ internal fun CoroutineScope.launchPlayerNextEpisodeAutoPlay(
                 bingeGroupOnly = true,
                 debridEnabled = debridSettings.canResolvePlayableLinks,
                 activeResolverProviderId = debridSettings.activeResolverProviderId,
+                smartRanking = smartRanking,
             )
         }
 
@@ -286,7 +295,7 @@ internal fun CoroutineScope.launchPlayerNextEpisodeAutoPlay(
         val resolveRun = selectedStream?.let { stream ->
             resolveWithSourceFallback<StreamItem, DirectDebridPlayableResult>(
                 first = stream,
-                maxSources = if (settings.streamAutoPlayFallbackActive) settings.streamAutoPlayFallbackMaxSources else 0,
+                maxSources = settings.streamAutoPlayFallbackLimit,
                 resolve = { candidate ->
                     when (
                         val result = DirectDebridPlaybackResolver.resolveToPlayableStream(
@@ -295,7 +304,12 @@ internal fun CoroutineScope.launchPlayerNextEpisodeAutoPlay(
                             nextVideo.episode,
                         )
                     ) {
-                        is DirectDebridPlayableResult.Success -> PlayerSourceResolveAttempt.Resolved(result.stream)
+                        is DirectDebridPlayableResult.Success ->
+                            if (StreamLinkProbe.Default.deadReason(result.stream) == null) {
+                                PlayerSourceResolveAttempt.Resolved(result.stream)
+                            } else {
+                                PlayerSourceResolveAttempt.Failed(DirectDebridPlayableResult.Error)
+                            }
                         else -> PlayerSourceResolveAttempt.Failed(result)
                     }
                 },
@@ -306,6 +320,8 @@ internal fun CoroutineScope.launchPlayerNextEpisodeAutoPlay(
                         triedKeys = triedKeys,
                         failedAddonId = failed.addonId,
                         failedInfoHash = failed.p2pInfoHash,
+                        type = type,
+                        episodeTitle = nextVideo.title,
                     )
                 },
             )

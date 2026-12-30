@@ -231,6 +231,12 @@ private fun String?.extractBtihInfoHash(): String? {
         .takeIf { it.isNotEmpty() }
 }
 
+/** The same source, whatever badges or labels were added to either since. */
+internal fun StreamItem.isSameSourceAs(other: StreamItem): Boolean =
+    addonId == other.addonId && url == other.url && infoHash == other.infoHash && fileIdx == other.fileIdx &&
+        nzbUrl == other.nzbUrl && serverTarget == other.serverTarget && clientResolve == other.clientResolve &&
+        externalUrl == other.externalUrl
+
 fun StreamItem.isSelectableForPlayback(debridEnabled: Boolean): Boolean =
     playableDirectUrl != null ||
         (isUsenet && UsenetRepository.isSupported) ||
@@ -351,6 +357,17 @@ enum class StreamsEmptyStateReason {
     StreamFetchFailed,
 }
 
+data class SmartPick(
+    val stream: StreamItem,
+    /** The sources to try after [stream], best first. */
+    val next: List<StreamItem>,
+    /** How many picks before this one turned out dead. */
+    val deadPicks: Int = 0,
+    val lastDeadReason: DeadLinkReason? = null,
+)
+
+enum class SmartPickEnd { NO_MATCH, ALL_DEAD }
+
 data class StreamsUiState(
     val requestToken: String? = null,
     val autoPlayDecided: Boolean = false,
@@ -364,6 +381,12 @@ data class StreamsUiState(
     val isDirectAutoPlayFlow: Boolean = false,
     val showDirectAutoPlayOverlay: Boolean = false,
     val overlayMessage: String? = null,
+    /** What smart ranking is about to play, shown over the list until it plays or is cancelled. */
+    val smartPick: SmartPick? = null,
+    /** Why smart ranking stopped without playing anything; shown once. */
+    val smartPickEnd: SmartPickEnd? = null,
+    /** The auto-play stream whose link was already checked, so it is not checked again. */
+    val checkedAutoPlayStream: StreamItem? = null,
 ) {
     val filteredGroups: List<AddonStreamGroup>
         get() = if (selectedFilter == null) groups

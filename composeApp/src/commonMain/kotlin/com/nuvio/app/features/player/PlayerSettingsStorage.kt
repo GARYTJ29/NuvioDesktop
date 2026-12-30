@@ -147,6 +147,8 @@ internal expect object PlayerSettingsStorage {
     fun saveStreamAutoPlaySelectedPlugins(plugins: Set<String>)
     fun loadStreamAutoPlayRegex(): String?
     fun saveStreamAutoPlayRegex(regex: String)
+    fun loadSmartRanking(): String?
+    fun saveSmartRanking(settings: String)
     fun loadStreamAutoPlayTimeoutSeconds(): Int?
     fun saveStreamAutoPlayTimeoutSeconds(seconds: Int)
     fun loadSkipIntroEnabled(): Boolean?

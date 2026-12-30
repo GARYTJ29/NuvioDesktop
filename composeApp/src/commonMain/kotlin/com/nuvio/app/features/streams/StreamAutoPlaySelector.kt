@@ -52,6 +52,7 @@ object StreamAutoPlaySelector {
         bingeGroupOnly: Boolean = false,
         debridEnabled: Boolean = true,
         activeResolverProviderId: String? = null,
+        smartRanking: SmartRankingContext = SmartRankingContext(),
     ): StreamItem? =
         evaluateAutoPlayStream(
             streams = streams,
@@ -66,6 +67,7 @@ object StreamAutoPlaySelector {
             bingeGroupOnly = bingeGroupOnly,
             debridEnabled = debridEnabled,
             activeResolverProviderId = activeResolverProviderId,
+            smartRanking = smartRanking,
         ).stream
 
     fun evaluateAutoPlayStream(
@@ -81,6 +83,7 @@ object StreamAutoPlaySelector {
         bingeGroupOnly: Boolean = false,
         debridEnabled: Boolean = true,
         activeResolverProviderId: String? = null,
+        smartRanking: SmartRankingContext = SmartRankingContext(),
     ): StreamAutoPlayEvaluation {
         if (streams.isEmpty()) return StreamAutoPlayEvaluation()
 
@@ -138,6 +141,7 @@ object StreamAutoPlaySelector {
         val matchingStreams = when (mode) {
             StreamAutoPlayMode.MANUAL -> emptyList()
             StreamAutoPlayMode.FIRST_STREAM -> candidateStreams
+            StreamAutoPlayMode.SMART_RANKING -> SmartStreamRanking.rank(candidateStreams, smartRanking).map { it.stream }
             StreamAutoPlayMode.REGEX_MATCH -> {
                 val pattern = regexPattern.trim()
 
@@ -208,7 +212,7 @@ object StreamAutoPlaySelector {
     private fun StreamItem.isAutoPlayable(
         debridEnabled: Boolean,
         activeResolverProviderId: String?,
-    ): Boolean =
+    ): Boolean = !StreamBlocklistRepository.isBlocked(this) && (
         playableDirectUrl != null ||
             serverTarget != null ||
             // A release already found unplayable with these providers is never chosen automatically.
@@ -222,6 +226,7 @@ object StreamAutoPlaySelector {
             (debridEnabled && isAddonDebridCandidate && isReadyDebridAutoPlay(activeResolverProviderId)) ||
             // nuvio:// links open a page inside Nuvio, unlike other external links.
             (shouldOpenExternally && externalOpenUrl?.startsWith("nuvio://", ignoreCase = true) == true)
+        )
 
     private fun StreamItem.isReadyDebridAutoPlay(activeResolverProviderId: String?): Boolean =
         when {

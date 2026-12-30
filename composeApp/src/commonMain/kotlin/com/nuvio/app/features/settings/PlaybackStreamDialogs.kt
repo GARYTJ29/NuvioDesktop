@@ -61,6 +61,11 @@ internal fun StreamAutoPlayModeDialog(
             Res.string.settings_playback_stream_selection_mode_regex,
             Res.string.settings_playback_stream_selection_mode_regex_description,
         ),
+        Triple(
+            StreamAutoPlayMode.SMART_RANKING,
+            Res.string.settings_playback_stream_selection_mode_smart,
+            Res.string.settings_playback_stream_selection_mode_smart_description,
+        ),
     )
 
     DialogSurface(

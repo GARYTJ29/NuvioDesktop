@@ -44,6 +44,12 @@ import com.nuvio.app.features.streams.StreamBehaviorHints
 import com.nuvio.app.features.streams.StreamItem
 import com.nuvio.app.features.streams.StreamLaunchStore
 import com.nuvio.app.features.streams.StreamLinkCacheRepository
+import com.nuvio.app.features.streams.SmartPickCard
+import com.nuvio.app.features.streams.SmartPickEnd
+import com.nuvio.app.features.streams.StreamLinkProbe
+import com.nuvio.app.features.streams.isSameSourceAs
+import com.nuvio.app.features.streams.smartRankingContext
+import com.nuvio.app.features.player.SMART_RANKING_MAX_PICKS
 import com.nuvio.app.features.streams.StreamsRepository
 import com.nuvio.app.features.streams.StreamsScreen
 import com.nuvio.app.features.streams.shouldShowAutoPlayLoading
@@ -543,6 +549,7 @@ internal fun StreamDestination(
         onDispose { UsenetPlayback.cancelPrefetch(usenetPrefetchOwner) }
     }
     var autoPlayHandled by rememberSaveable(launch.videoId, effectiveVideoId) { mutableStateOf(false) }
+    var deadAutoPlayPicks by remember(route.launchId, effectiveVideoId) { mutableStateOf(0) }
     LaunchedEffect(
         streamsUiState.autoPlayStream,
         streamsUiState.requestToken,
@@ -601,6 +608,7 @@ internal fun StreamDestination(
                             episode = launch.episodeNumber,
                             manualSelection = launch.manualSelection,
                             forceAutoPlay = launch.forceAutoPlay,
+                            episodeTitle = launch.episodeTitle,
                         )
                     }
                     return@LaunchedEffect
@@ -626,6 +634,18 @@ internal fun StreamDestination(
         if (sourceUrl == null) {
             StreamsRepository.skipAutoPlayStream(selectedStream)
             return@LaunchedEffect
+        }
+        // A debrid link can lead to a clip saying the file is unavailable; the next source is tried then.
+        if (streamsUiState.checkedAutoPlayStream != selectedStream) {
+            val deadReason = StreamLinkProbe.Default.deadReason(stream)
+            if (deadReason != null) {
+                deadAutoPlayPicks++
+                if (deadAutoPlayPicks >= SMART_RANKING_MAX_PICKS || !StreamsRepository.skipAutoPlayStream(selectedStream)) {
+                    StreamsRepository.stopAutoPlay()
+                    NuvioToastController.show(getString(Res.string.smart_pick_all_dead))
+                }
+                return@LaunchedEffect
+            }
         }
         autoPlayHandled = true
         val serverResumeMs = serverResumePositionMs(stream)
@@ -718,6 +738,23 @@ internal fun StreamDestination(
         navController.navigate(PlayerRoute(launchId = launchId, title = playerLaunch.title)) {
             popUpTo<StreamRoute> { inclusive = true }
         }
+    }
+
+    // The smart pick belongs to this screen: it goes with it, and says why when it finds nothing.
+    val smartPick = streamsUiState.smartPick?.takeIf {
+        streamsUiState.requestToken == expectedStreamsRequestToken && reuseHandled && !reuseNavigated &&
+            !autoPlayHandled && !showLoadingScreen && screenStarted
+    }
+    DisposableEffect(expectedStreamsRequestToken) {
+        onDispose { StreamsRepository.abandonSmartPick(expectedStreamsRequestToken) }
+    }
+    LaunchedEffect(streamsUiState.smartPickEnd, streamsUiState.requestToken) {
+        val end = streamsUiState.smartPickEnd ?: return@LaunchedEffect
+        if (streamsUiState.requestToken != expectedStreamsRequestToken) return@LaunchedEffect
+        NuvioToastController.show(
+            getString(if (end == SmartPickEnd.ALL_DEAD) Res.string.smart_pick_all_dead else Res.string.smart_pick_no_match),
+        )
+        StreamsRepository.consumeSmartPickEnd()
     }
 
     // An evening keeps going when an episode has no source to play.
@@ -854,6 +891,7 @@ internal fun StreamDestination(
                                 episode = launch.episodeNumber,
                                 manualSelection = launch.manualSelection,
                                 forceAutoPlay = launch.forceAutoPlay,
+                                episodeTitle = launch.episodeTitle,
                             )
                         }
                     }
@@ -1029,8 +1067,16 @@ internal fun StreamDestination(
     )
     val partySource = party?.media?.takeIf { it.key == contentKey }?.source
     val partySourceLabel = stringResource(Res.string.party_source)
-    val streamHighlight: (StreamItem) -> String? = remember(partySource, partySourceLabel) {
-        { stream -> if (partySource?.matches(stream) == true) partySourceLabel else null }
+    val smartPickLabel = stringResource(Res.string.smart_pick_title)
+    val smartPickStream = smartPick?.stream
+    val streamHighlight: (StreamItem) -> String? = remember(partySource, partySourceLabel, smartPickStream, smartPickLabel) {
+        { stream ->
+            when {
+                partySource?.matches(stream) == true -> partySourceLabel
+                smartPickStream?.isSameSourceAs(stream) == true -> smartPickLabel
+                else -> null
+            }
+        }
     }
     val sharedLabel = stringResource(Res.string.party_shared_by, party?.member(party.hostMemberId)?.displayName.orEmpty())
     val isHost = party?.isHost == true
@@ -1065,6 +1111,7 @@ internal fun StreamDestination(
                 forceAutoPlay = launch.forceAutoPlay,
                 startFromBeginning = launch.startFromBeginning,
                 onStreamSelected = { stream, resolvedResumePositionMs, resolvedResumeProgressFraction ->
+                    StreamsRepository.cancelSmartPick()
                     openSelectedStream(
                         stream = stream,
                         resolvedResumePositionMs = resolvedResumePositionMs,
@@ -1075,6 +1122,7 @@ internal fun StreamDestination(
                     )
                 },
                 onStreamActionOpen = { stream, openExternally, resolvedResumePositionMs, resolvedResumeProgressFraction ->
+                    StreamsRepository.cancelSmartPick()
                     openSelectedStream(
                         stream = stream,
                         resolvedResumePositionMs = resolvedResumePositionMs,
@@ -1086,6 +1134,16 @@ internal fun StreamDestination(
                 onBack = onBack,
                 onOpenDetails = detailRoute?.let { { openDetails(it) } },
                 modifier = Modifier.fillMaxSize(),
+            )
+        }
+        if (smartPick != null) {
+            SmartPickCard(
+                pick = smartPick,
+                context = playerSettings.smartRankingContext(launch.type, launch.episodeTitle),
+                onPlay = { StreamsRepository.confirmSmartPick(smartPick.stream) },
+                onDead = { reason -> StreamsRepository.replaceDeadSmartPick(smartPick.stream, reason) },
+                onCancel = StreamsRepository::cancelSmartPick,
+                modifier = Modifier.align(Alignment.BottomEnd),
             )
         }
         pendingP2pStreamOpen?.let { pending ->

@@ -250,6 +250,7 @@ fun StreamsScreen(
             episode = episodeNumber,
             manualSelection = manualSelection,
             forceAutoPlay = forceAutoPlay,
+            episodeTitle = episodeTitle,
         )
     }
 
@@ -284,6 +285,7 @@ fun StreamsScreen(
             episode = episodeNumber,
             manualSelection = manualSelection,
             forceAutoPlay = forceAutoPlay,
+            episodeTitle = episodeTitle,
         )
     }
 
@@ -913,6 +915,15 @@ internal fun StreamList(
         listState.scrollToItem(0)
     }
 
+    // The smart pick may be far down the list; bring it on screen while it is announced.
+    val smartPick = uiState.smartPick?.stream
+    LaunchedEffect(smartPick) {
+        val index = smartPick?.let { pick ->
+            streamSections.lazyItemIndexOf(pick, showHeaders = uiState.selectedFilter == null)
+        } ?: return@LaunchedEffect
+        listState.animateScrollToItem((index + (if (sharedStream != null) 1 else 0) - 1).coerceAtLeast(0))
+    }
+
     CompositionLocalProvider(LocalStreamSizeLabelFormat provides formatStreamSize) {
     Box(modifier = modifier.fillMaxWidth()) {
         LazyColumn(
@@ -1050,6 +1061,22 @@ private fun buildStreamSectionRenderModels(groups: List<AddonStreamGroup>): List
                 showSourceHeaders = sortedSources.size > 1,
             )
         }
+
+/** Where [stream] is among the items [streamSection] adds for these sections, or null. */
+private fun List<StreamSectionRenderModel>.lazyItemIndexOf(stream: StreamItem, showHeaders: Boolean): Int? {
+    var index = 0
+    for (section in this) {
+        if (section.group.streams.isEmpty() && !section.group.isLoading) continue
+        if (showHeaders) index++
+        for (source in section.sources) {
+            if (section.showSourceHeaders) index++
+            val position = source.streams.indexOfFirst { it.stream.isSameSourceAs(stream) }
+            if (position >= 0) return index + position
+            index += source.streams.size
+        }
+    }
+    return null
+}
 
 private fun LazyListScope.streamSection(
     section: StreamSectionRenderModel,

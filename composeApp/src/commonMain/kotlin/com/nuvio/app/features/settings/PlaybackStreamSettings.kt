@@ -120,8 +120,10 @@ internal fun PlaybackStreamSettings(
                     // Only the switch that is off is locked, so both stay reachable if both ended up on.
                     val blockedByEngineSwitch = !isIos && !isDesktop && settings.autoSwitchPlaybackEngineOnError &&
                         !settings.streamAutoPlayFallbackOnFailure
-                    SettingsGroupDivider(isTablet = isTablet)
-                    SettingsSwitchRow(
+                    // Smart ranking always falls back, a set number of times.
+                    val alwaysFallsBack = settings.streamAutoPlayMode == StreamAutoPlayMode.SMART_RANKING
+                    if (!alwaysFallsBack) SettingsGroupDivider(isTablet = isTablet)
+                    if (!alwaysFallsBack) SettingsSwitchRow(
                         title = stringResource(Res.string.settings_playback_fallback_next_source),
                         description = stringResource(
                             if (blockedByEngineSwitch) {
@@ -135,9 +137,9 @@ internal fun PlaybackStreamSettings(
                         isTablet = isTablet,
                         onCheckedChange = PlayerSettingsRepository::setStreamAutoPlayFallbackOnFailure,
                     )
-                    if (settings.streamAutoPlayFallbackOnFailure && !blockedByEngineSwitch) {
-                        SettingsGroupDivider(isTablet = isTablet)
-                        SettingsSliderRow(
+                    if ((settings.streamAutoPlayFallbackOnFailure && !blockedByEngineSwitch) || alwaysFallsBack) {
+                        if (!alwaysFallsBack) SettingsGroupDivider(isTablet = isTablet)
+                        if (!alwaysFallsBack) SettingsSliderRow(
                             title = stringResource(Res.string.settings_playback_fallback_max_sources),
                             value = settings.streamAutoPlayFallbackMaxSources,
                             valueText = { count -> count.toString() },
@@ -160,60 +162,63 @@ internal fun PlaybackStreamSettings(
                         )
                     }
                 }
-                SettingsGroupDivider(isTablet = isTablet)
-                val timeoutSec = settings.streamAutoPlayTimeoutSeconds
-                val timeoutLabel = when (timeoutSec) {
-                    0 -> stringResource(Res.string.settings_playback_timeout_instant)
-                    Int.MAX_VALUE -> stringResource(Res.string.settings_playback_timeout_unlimited)
-                    else -> stringResource(Res.string.settings_playback_timeout_seconds, timeoutSec)
-                }
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = if (isTablet) 18.dp else 16.dp, vertical = 10.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                            Text(
-                                text = stringResource(Res.string.settings_playback_stream_timeout),
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            Text(
-                                text = stringResource(Res.string.settings_playback_stream_timeout_description),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        ValueBox(text = timeoutLabel, modifier = Modifier.wrapContentWidth())
+                // Smart ranking has waiting times of its own.
+                if (settings.streamAutoPlayMode != StreamAutoPlayMode.SMART_RANKING) {
+                    SettingsGroupDivider(isTablet = isTablet)
+                    val timeoutSec = settings.streamAutoPlayTimeoutSeconds
+                    val timeoutLabel = when (timeoutSec) {
+                        0 -> stringResource(Res.string.settings_playback_timeout_instant)
+                        Int.MAX_VALUE -> stringResource(Res.string.settings_playback_timeout_unlimited)
+                        else -> stringResource(Res.string.settings_playback_timeout_seconds, timeoutSec)
                     }
-                    val timeoutIndex = STREAM_AUTO_PLAY_TIMEOUT_VALUES.indexOf(timeoutSec)
-                        .coerceAtLeast(0)
-                    val maxIndex = (STREAM_AUTO_PLAY_TIMEOUT_VALUES.size - 1).toFloat()
-                    var sliderValue by remember(timeoutIndex) { mutableFloatStateOf(timeoutIndex.toFloat()) }
-                    var lastHapticStep by remember(timeoutIndex) { mutableStateOf(timeoutIndex.toFloat()) }
-                    Slider(
-                        value = sliderValue,
-                        onValueChange = {
-                            val snapped = snapToStep(it, 1f)
-                            sliderValue = snapped
-
-                            if (snapped != lastHapticStep) {
-                                lastHapticStep = snapped
-                                hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = if (isTablet) 18.dp else 16.dp, vertical = 10.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                Text(
+                                    text = stringResource(Res.string.settings_playback_stream_timeout),
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = stringResource(Res.string.settings_playback_stream_timeout_description),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
                             }
-                        },
-                        onValueChangeFinished = {
-                            val index = sliderValue.toInt().coerceIn(0, STREAM_AUTO_PLAY_TIMEOUT_VALUES.size - 1)
-                            PlayerSettingsRepository.setStreamAutoPlayTimeoutSeconds(STREAM_AUTO_PLAY_TIMEOUT_VALUES[index])
-                        },
-                        valueRange = 0f..maxIndex,
-                        steps = calculateSteps(0f, maxIndex, 1f),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                            ValueBox(text = timeoutLabel, modifier = Modifier.wrapContentWidth())
+                        }
+                        val timeoutIndex = STREAM_AUTO_PLAY_TIMEOUT_VALUES.indexOf(timeoutSec)
+                            .coerceAtLeast(0)
+                        val maxIndex = (STREAM_AUTO_PLAY_TIMEOUT_VALUES.size - 1).toFloat()
+                        var sliderValue by remember(timeoutIndex) { mutableFloatStateOf(timeoutIndex.toFloat()) }
+                        var lastHapticStep by remember(timeoutIndex) { mutableStateOf(timeoutIndex.toFloat()) }
+                        Slider(
+                            value = sliderValue,
+                            onValueChange = {
+                                val snapped = snapToStep(it, 1f)
+                                sliderValue = snapped
+
+                                if (snapped != lastHapticStep) {
+                                    lastHapticStep = snapped
+                                    hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                            },
+                            onValueChangeFinished = {
+                                val index = sliderValue.toInt().coerceIn(0, STREAM_AUTO_PLAY_TIMEOUT_VALUES.size - 1)
+                                PlayerSettingsRepository.setStreamAutoPlayTimeoutSeconds(STREAM_AUTO_PLAY_TIMEOUT_VALUES[index])
+                            },
+                            valueRange = 0f..maxIndex,
+                            steps = calculateSteps(0f, maxIndex, 1f),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                 }
                 SettingsGroupDivider(isTablet = isTablet)
                 SettingsNavigationRow(
@@ -257,6 +262,18 @@ internal fun PlaybackStreamSettings(
                     )
                 }
             }
+        }
+
+        if (settings.streamAutoPlayMode == StreamAutoPlayMode.SMART_RANKING) {
+            SmartRankingSettingsSection(
+                isTablet = isTablet,
+                rules = settings.smartRanking,
+                addonNames = addonUiState.addons
+                    .enabledAddons()
+                    .filter { addon -> addon.manifest?.resources.orEmpty().any { it.name == "stream" } }
+                    // The name its streams carry, which is what the order is matched against.
+                    .map { addon -> addon.displayTitle.ifBlank { addon.manifest?.name.orEmpty() } },
+            )
         }
     }
 
@@ -418,4 +435,5 @@ internal val StreamAutoPlayMode.labelRes: StringResource
         StreamAutoPlayMode.MANUAL -> Res.string.settings_playback_stream_selection_mode_manual
         StreamAutoPlayMode.FIRST_STREAM -> Res.string.settings_playback_stream_selection_mode_first_stream
         StreamAutoPlayMode.REGEX_MATCH -> Res.string.settings_playback_stream_selection_mode_regex
+        StreamAutoPlayMode.SMART_RANKING -> Res.string.settings_playback_stream_selection_mode_smart
     }

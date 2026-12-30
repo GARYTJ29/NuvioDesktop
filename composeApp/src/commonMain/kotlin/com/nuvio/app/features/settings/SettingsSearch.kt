@@ -721,6 +721,7 @@ internal fun settingsSearchEntries(
         rows = buildList {
             add(PlaybackSearchRow("stream-mode", stringResource(Res.string.settings_playback_stream_selection_mode)))
             add(PlaybackSearchRow("regex-pattern", stringResource(Res.string.settings_playback_regex_pattern)))
+            add(PlaybackSearchRow("smart-ranking", stringResource(Res.string.settings_playback_stream_selection_mode_smart), stringResource(Res.string.settings_playback_stream_selection_mode_smart_description)))
             add(PlaybackSearchRow("stream-timeout", stringResource(Res.string.settings_playback_stream_timeout), stringResource(Res.string.settings_playback_stream_timeout_description)))
             add(PlaybackSearchRow("source-scope", stringResource(Res.string.settings_playback_source_scope)))
             add(PlaybackSearchRow("allowed-addons", stringResource(Res.string.settings_playback_allowed_addons)))

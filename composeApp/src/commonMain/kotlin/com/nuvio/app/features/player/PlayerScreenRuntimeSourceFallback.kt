@@ -8,13 +8,21 @@ import com.nuvio.app.features.debrid.DirectDebridPlayableResult
 import com.nuvio.app.features.debrid.DirectDebridPlaybackResolver
 import com.nuvio.app.features.streams.StreamAutoPlaySelector
 import com.nuvio.app.core.ui.NuvioToastController
+import com.nuvio.app.features.streams.DeadLinkReason
+import com.nuvio.app.features.streams.StreamBlocklistRepository
 import com.nuvio.app.features.streams.StreamItem
+import com.nuvio.app.features.streams.StreamLinkProbe
+import com.nuvio.app.features.streams.smartRankingContext
+import com.nuvio.app.features.watching.domain.isShortPlaceholderDuration
 import com.nuvio.app.isDesktop
 import com.nuvio.app.features.usenet.UsenetPlayback
 import com.nuvio.app.isIos
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import nuvio.composeapp.generated.resources.Res
+import nuvio.composeapp.generated.resources.smart_pick_dead_failed
+import org.jetbrains.compose.resources.getString
 
 private const val SOURCE_FALLBACK_POLL_COUNT = 30
 private const val SOURCE_FALLBACK_POLL_INTERVAL_MS = 500L
@@ -123,7 +131,7 @@ internal fun PlayerScreenRuntime.tryFallbackToNextSourceAfterError(message: Stri
     if (initialLoadCompleted) return false
     val failedUrl = activeSourceUrl
     if (failedUrl.isBlank() || failedUrl != autoSelectedSourceUrl) return false
-    if (sourceFallbackAttempts >= settings.streamAutoPlayFallbackMaxSources) return false
+    if (sourceFallbackAttempts >= settings.streamAutoPlayFallbackLimit) return false
     val videoId = activeVideoId ?: return false
 
     activeStream?.playerSourceIdentityKey()?.let(sourceFallbackTriedKeys::add)
@@ -144,7 +152,7 @@ internal fun PlayerScreenRuntime.tryFallbackToNextSourceAfterError(message: Stri
                 episode = episode,
             )
             var polls = 0
-            while (sourceFallbackAttempts < playerSettingsUiState.streamAutoPlayFallbackMaxSources) {
+            while (sourceFallbackAttempts < playerSettingsUiState.streamAutoPlayFallbackLimit) {
                 if (activeSourceUrl != failedUrl) return@launch
                 val state = PlayerStreamsRepository.sourceState.value
                 val next = nextSourceFallbackCandidate(
@@ -153,6 +161,8 @@ internal fun PlayerScreenRuntime.tryFallbackToNextSourceAfterError(message: Stri
                     triedKeys = sourceFallbackTriedKeys,
                     failedAddonId = failedAddonId,
                     failedInfoHash = failedInfoHash,
+                    type = contentType ?: parentMetaType,
+                    episodeTitle = activeEpisodeTitle,
                 )
                 if (next == null) {
                     val searchDone = state.emptyStateReason != null || (!state.isAnyLoading && state.groups.isNotEmpty())
@@ -185,6 +195,8 @@ internal fun PlayerScreenRuntime.tryFallbackToNextSourceAfterError(message: Stri
                     log.d { "Fallback source from ${next.addonName} has no playable link, trying the next one" }
                     continue
                 }
+                if (StreamLinkProbe.Default.deadReason(playable) != null) continue
+                if (activeSourceUrl != failedUrl) return@launch
                 log.i { "Source failed to start, falling back to ${playable.streamLabel} from ${playable.addonName}" }
                 playReplacementSource(playable, url, videoId)
                 return@launch
@@ -201,6 +213,29 @@ internal fun PlayerScreenRuntime.tryFallbackToNextSourceAfterError(message: Stri
 }
 
 /**
+ * When the auto-selected source turns out to be a status clip an addon plays in place of the video,
+ * leaves it alone for a while and plays the next one from where this one was meant to start.
+ *
+ * Returns `true` while the source is not to be counted as started.
+ */
+internal fun PlayerScreenRuntime.replacePlaceholderSource(snapshot: PlayerPlaybackSnapshot): Boolean {
+    if (initialLoadCompleted || !isShortPlaceholderDuration(snapshot.durationMs)) return false
+    val url = activeSourceUrl
+    if (url != autoSelectedSourceUrl || !playerSettingsUiState.streamAutoPlayFallbackActive) return false
+    if (placeholderSourceUrl == url) {
+        return placeholderSourceJob?.isActive == true || sourceFallbackJob?.isActive == true
+    }
+    placeholderSourceUrl = url
+    activeStream?.let { StreamBlocklistRepository.record(it, DeadLinkReason.FAILED) }
+    placeholderSourceJob = scope.launch {
+        if (activeSourceUrl == url) {
+            tryFallbackToNextSourceAfterError(getString(Res.string.smart_pick_dead_failed))
+        }
+    }
+    return true
+}
+
+/**
  * The best stream auto source selection would pick from [streams], leaving out the sources
  * already tried and other copies of the torrent that failed.
  */
@@ -210,6 +245,8 @@ internal fun nextSourceFallbackCandidate(
     triedKeys: Set<String>,
     failedAddonId: String?,
     failedInfoHash: String?,
+    type: String? = null,
+    episodeTitle: String? = null,
     installedAddonNames: Set<String> = AddonRepository.uiState.value.addons.enabledAddons().map { it.displayTitle }.toSet() +
         UsenetPlayback.autoPlayAddonNames(),
     debridEnabled: Boolean = DebridSettingsRepository.snapshot().canResolvePlayableLinks,
@@ -231,5 +268,6 @@ internal fun nextSourceFallbackCandidate(
         selectedPlugins = settings.streamAutoPlaySelectedPlugins,
         debridEnabled = debridEnabled,
         activeResolverProviderId = activeResolverProviderId,
+        smartRanking = settings.smartRankingContext(type, episodeTitle),
     ).readyStreams.firstOrNull()
 }

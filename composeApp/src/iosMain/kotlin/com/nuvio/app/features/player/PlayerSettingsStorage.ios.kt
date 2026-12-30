@@ -89,6 +89,7 @@ actual object PlayerSettingsStorage {
     private const val streamAutoPlaySelectedAddonsKey = "stream_auto_play_selected_addons"
     private const val streamAutoPlaySelectedPluginsKey = "stream_auto_play_selected_plugins"
     private const val streamAutoPlayRegexKey = "stream_auto_play_regex"
+    private const val smartRankingKey = "stream_smart_ranking"
     private const val streamAutoPlayTimeoutSecondsKey = "stream_auto_play_timeout_seconds"
     private const val skipIntroEnabledKey = "skip_intro_enabled"
     private const val autoSkipMovieCreditsKey = "auto_skip_movie_credits"
@@ -188,6 +189,7 @@ actual object PlayerSettingsStorage {
         streamAutoPlaySelectedAddonsKey,
         streamAutoPlaySelectedPluginsKey,
         streamAutoPlayRegexKey,
+        smartRankingKey,
         streamAutoPlayTimeoutSecondsKey,
         skipIntroEnabledKey,
         autoSkipMovieCreditsKey,
@@ -992,6 +994,13 @@ actual object PlayerSettingsStorage {
         NSUserDefaults.standardUserDefaults.setObject(regex, forKey = ProfileScopedKey.of(streamAutoPlayRegexKey))
     }
 
+    actual fun loadSmartRanking(): String? =
+        NSUserDefaults.standardUserDefaults.stringForKey(ProfileScopedKey.of(smartRankingKey))
+
+    actual fun saveSmartRanking(settings: String) {
+        NSUserDefaults.standardUserDefaults.setObject(settings, forKey = ProfileScopedKey.of(smartRankingKey))
+    }
+
     actual fun loadStreamAutoPlayTimeoutSeconds(): Int? {
         val defaults = NSUserDefaults.standardUserDefaults
         val key = ProfileScopedKey.of(streamAutoPlayTimeoutSecondsKey)
@@ -1438,6 +1447,7 @@ actual object PlayerSettingsStorage {
         loadStreamAutoPlaySelectedAddons()?.let { put(streamAutoPlaySelectedAddonsKey, encodeSyncStringSet(it)) }
         loadStreamAutoPlaySelectedPlugins()?.let { put(streamAutoPlaySelectedPluginsKey, encodeSyncStringSet(it)) }
         loadStreamAutoPlayRegex()?.let { put(streamAutoPlayRegexKey, encodeSyncString(it)) }
+        loadSmartRanking()?.let { put(smartRankingKey, encodeSyncString(it)) }
         loadStreamAutoPlayTimeoutSeconds()?.let { put(streamAutoPlayTimeoutSecondsKey, encodeSyncInt(it)) }
         loadSkipIntroEnabled()?.let { put(skipIntroEnabledKey, encodeSyncBoolean(it)) }
         loadAutoSkipMovieCredits()?.let { put(autoSkipMovieCreditsKey, encodeSyncBoolean(it)) }
@@ -1540,6 +1550,7 @@ actual object PlayerSettingsStorage {
         payload.decodeSyncStringSet(streamAutoPlaySelectedAddonsKey)?.let(::saveStreamAutoPlaySelectedAddons)
         payload.decodeSyncStringSet(streamAutoPlaySelectedPluginsKey)?.let(::saveStreamAutoPlaySelectedPlugins)
         payload.decodeSyncString(streamAutoPlayRegexKey)?.let(::saveStreamAutoPlayRegex)
+        payload.decodeSyncString(smartRankingKey)?.let(::saveSmartRanking)
         payload.decodeSyncInt(streamAutoPlayTimeoutSecondsKey)?.let(::saveStreamAutoPlayTimeoutSeconds)
         payload.decodeSyncBoolean(skipIntroEnabledKey)?.let(::saveSkipIntroEnabled)
         payload.decodeSyncBoolean(autoSkipMovieCreditsKey)?.let(::saveAutoSkipMovieCredits)

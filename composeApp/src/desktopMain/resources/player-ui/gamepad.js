@@ -227,26 +227,6 @@
     }
   };
 
-  // --- volume ----------------------------------------------------------------
-  // The keyboard stops at 100%; the pad can boost to the slider's maximum. A
-  // held press still stops at 100%, so boosting takes a fresh press.
-  const gamepadVolume = (delta, repeat) => {
-    const current = typeof state.volumeLevel === "number" && Number.isFinite(state.volumeLevel)
-      ? state.volumeLevel
-      : 1;
-    const atStandardMax = Math.abs(current - standardMaxVolumeLevel) < 1e-6;
-    if (delta < 0 || current < standardMaxVolumeLevel - 1e-6 || (atStandardMax && repeat)) {
-      sendKeyboardVolume(delta);
-      return;
-    }
-    const next = clampVolumeLevel(Math.round((current + volumeStepLevel) * 100) / 100);
-    state.volumeLevel = next;
-    preMuteVolumeLevel = next;
-    syncVolumeControl();
-    showPlayerToast(volumeToastLabel(delta));
-    send("volumeChange", next);
-  };
-
   // --- menus -----------------------------------------------------------------
   const modalElement = () => {
     if (isPartyConfirmOpen()) return partyConfirm;
@@ -426,14 +406,14 @@
           if (navZone !== "header") focusHeader();
           return;
         }
-        gamepadVolume(1, repeat);
+        sendBoostableVolume(1, repeat);
         return;
       case "DOWN":
         if (navMode) {
           if (navZone === "header") focusBar();
           return;
         }
-        gamepadVolume(-1, repeat);
+        sendBoostableVolume(-1, repeat);
         return;
       case "LEFT":
       case "RIGHT":

@@ -4,11 +4,13 @@ import com.nuvio.app.core.build.AppFeaturePolicy
 import com.nuvio.app.isDesktop
 import com.nuvio.app.features.player.skip.AutoSkipSegmentType
 import com.nuvio.app.features.player.skip.NextEpisodeThresholdMode
+import com.nuvio.app.features.streams.SmartRankingSettings
 import com.nuvio.app.features.streams.StreamAutoPlayMode
 import com.nuvio.app.features.streams.StreamAutoPlaySource
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.json.Json
 import kotlin.math.abs
 
 val STREAM_AUTO_PLAY_TIMEOUT_VALUES: List<Int> = listOf(
@@ -94,6 +96,7 @@ data class PlayerSettingsUiState(
     val streamAutoPlaySelectedAddons: Set<String> = emptySet(),
     val streamAutoPlaySelectedPlugins: Set<String> = emptySet(),
     val streamAutoPlayRegex: String = "",
+    val smartRanking: SmartRankingSettings = SmartRankingSettings(),
     val streamAutoPlayTimeoutSeconds: Int = 3,
     val skipIntroEnabled: Boolean = true,
     val autoSkipSegmentTypes: Set<AutoSkipSegmentType> = emptySet(),
@@ -153,9 +156,22 @@ const val SOURCE_STARTUP_TIMEOUT_SECONDS_STEP = 5
  * stream and the internal player plays it.
  */
 val PlayerSettingsUiState.streamAutoPlayFallbackActive: Boolean
-    get() = streamAutoPlayFallbackOnFailure &&
+    get() = (streamAutoPlayFallbackOnFailure || streamAutoPlayMode == StreamAutoPlayMode.SMART_RANKING) &&
         streamAutoPlayMode != StreamAutoPlayMode.MANUAL &&
         !externalPlayerEnabled
+
+/** How many sources smart ranking tries for one title before it leaves the choice to the user. */
+const val SMART_RANKING_MAX_PICKS = 8
+
+/** How many further sources falling back may try. Smart ranking always tries its usual number. */
+val PlayerSettingsUiState.streamAutoPlayFallbackLimit: Int
+    get() = when {
+        !streamAutoPlayFallbackActive -> 0
+        streamAutoPlayMode == StreamAutoPlayMode.SMART_RANKING -> SMART_RANKING_MAX_PICKS - 1
+        else -> streamAutoPlayFallbackMaxSources
+    }
+
+private val smartRankingJson = Json { ignoreUnknownKeys = true }
 
 object PlayerSettingsRepository {
     private val _uiState = MutableStateFlow(PlayerSettingsUiState())
@@ -222,6 +238,7 @@ object PlayerSettingsRepository {
     private var streamAutoPlaySelectedAddons: Set<String> = emptySet()
     private var streamAutoPlaySelectedPlugins: Set<String> = emptySet()
     private var streamAutoPlayRegex = ""
+    private var smartRanking = SmartRankingSettings()
     private var streamAutoPlayTimeoutSeconds = 3
     private var skipIntroEnabled = true
     private var autoSkipSegmentTypes: Set<AutoSkipSegmentType> = emptySet()
@@ -334,6 +351,7 @@ object PlayerSettingsRepository {
         streamAutoPlaySelectedAddons = emptySet()
         streamAutoPlaySelectedPlugins = emptySet()
         streamAutoPlayRegex = ""
+        smartRanking = SmartRankingSettings()
         streamAutoPlayTimeoutSeconds = 3
         skipIntroEnabled = true
         autoSkipSegmentTypes = emptySet()
@@ -524,6 +542,9 @@ object PlayerSettingsRepository {
             }
         }
         streamAutoPlayRegex = PlayerSettingsStorage.loadStreamAutoPlayRegex() ?: ""
+        smartRanking = PlayerSettingsStorage.loadSmartRanking()
+            ?.let { stored -> runCatching { smartRankingJson.decodeFromString<SmartRankingSettings>(stored) }.getOrNull() }
+            ?: SmartRankingSettings()
         streamAutoPlayTimeoutSeconds = PlayerSettingsStorage.loadStreamAutoPlayTimeoutSeconds() ?: 3
         // Legacy migration: 11 was the old sentinel for "unlimited"
         if (streamAutoPlayTimeoutSeconds == 11) {
@@ -1172,6 +1193,15 @@ object PlayerSettingsRepository {
         PlayerSettingsStorage.saveStreamAutoPlayRegex(regex)
     }
 
+    fun updateSmartRanking(change: (SmartRankingSettings) -> SmartRankingSettings) {
+        ensureLoaded()
+        val updated = change(smartRanking)
+        if (smartRanking == updated) return
+        smartRanking = updated
+        publish()
+        PlayerSettingsStorage.saveSmartRanking(smartRankingJson.encodeToString(updated))
+    }
+
     fun setStreamAutoPlayTimeoutSeconds(seconds: Int) {
         ensureLoaded()
         if (streamAutoPlayTimeoutSeconds == seconds) return
@@ -1598,6 +1628,7 @@ object PlayerSettingsRepository {
             streamAutoPlaySelectedAddons = streamAutoPlaySelectedAddons,
             streamAutoPlaySelectedPlugins = streamAutoPlaySelectedPlugins,
             streamAutoPlayRegex = streamAutoPlayRegex,
+            smartRanking = smartRanking,
             streamAutoPlayTimeoutSeconds = streamAutoPlayTimeoutSeconds,
             skipIntroEnabled = skipIntroEnabled,
             autoSkipSegmentTypes = autoSkipSegmentTypes,

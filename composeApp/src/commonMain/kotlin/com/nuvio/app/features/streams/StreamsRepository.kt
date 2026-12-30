@@ -9,6 +9,7 @@ import com.nuvio.app.features.debrid.DebridSettingsRepository
 import com.nuvio.app.features.debrid.DebridStreamPresentation
 import com.nuvio.app.features.details.MetaDetailsRepository
 import com.nuvio.app.features.player.PlayerSettingsRepository
+import com.nuvio.app.features.player.SMART_RANKING_MAX_PICKS
 import com.nuvio.app.features.plugins.PluginRepository
 import com.nuvio.app.features.profiles.ProfileRepository
 import com.nuvio.app.features.plugins.PluginsUiState
@@ -29,6 +30,8 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+private const val SMART_PICK_POLL_MS = 250L
+
 object StreamsRepository {
     private val log = Logger.withTag("StreamsRepo")
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -38,6 +41,9 @@ object StreamsRepository {
     private var activeJob: Job? = null
     private var activeRequestKey: String? = null
     private var deferredBadges: DeferredStreamBadges? = null
+
+    /** Requests whose smart pick the user turned down; they stay quiet until the app restarts. */
+    private val dismissedSmartPicks = mutableSetOf<String>()
 
     init {
         // A release that just failed for good, or played, is relabelled and moved in the list on screen.
@@ -61,7 +67,7 @@ object StreamsRepository {
     ): String =
         "$type::$videoId::$season::$episode::$manualSelection" + if (forceAutoPlay) "::auto" else ""
 
-    fun load(type: String, videoId: String, parentMetaId: String? = null, season: Int? = null, episode: Int? = null, manualSelection: Boolean = false, forceAutoPlay: Boolean = false) {
+    fun load(type: String, videoId: String, parentMetaId: String? = null, season: Int? = null, episode: Int? = null, manualSelection: Boolean = false, forceAutoPlay: Boolean = false, episodeTitle: String? = null) {
         PluginRepository.setLocalPluginSearchPaused(false)
         load(
             type = type,
@@ -71,11 +77,12 @@ object StreamsRepository {
             episode = episode,
             manualSelection = manualSelection,
             forceAutoPlay = forceAutoPlay,
+            episodeTitle = episodeTitle,
             forceRefresh = false,
         )
     }
 
-    fun reload(type: String, videoId: String, parentMetaId: String? = null, season: Int? = null, episode: Int? = null, manualSelection: Boolean = false, forceAutoPlay: Boolean = false) {
+    fun reload(type: String, videoId: String, parentMetaId: String? = null, season: Int? = null, episode: Int? = null, manualSelection: Boolean = false, forceAutoPlay: Boolean = false, episodeTitle: String? = null) {
         PluginRepository.setLocalPluginSearchPaused(false)
         load(
             type = type,
@@ -85,11 +92,12 @@ object StreamsRepository {
             episode = episode,
             manualSelection = manualSelection,
             forceAutoPlay = forceAutoPlay,
+            episodeTitle = episodeTitle,
             forceRefresh = true,
         )
     }
 
-    private fun load(type: String, videoId: String, parentMetaId: String?, season: Int?, episode: Int?, manualSelection: Boolean, forceAutoPlay: Boolean, forceRefresh: Boolean) {
+    private fun load(type: String, videoId: String, parentMetaId: String?, season: Int?, episode: Int?, manualSelection: Boolean, forceAutoPlay: Boolean, episodeTitle: String?, forceRefresh: Boolean) {
         val pluginUiState = if (AppFeaturePolicy.pluginsEnabled) {
             PluginRepository.initialize()
             PluginRepository.uiState.value
@@ -128,7 +136,10 @@ object StreamsRepository {
         val debridSettings = DebridSettingsRepository.snapshot()
         val streamBadgeRules = StreamBadgeSettingsRepository.snapshot()
         val autoPlayMode = playerSettings.streamAutoPlayMode
+        val showsSmartPick = playerSettings.showsSmartPick
+        val smartRanking = playerSettings.smartRankingContext(type, episodeTitle)
         val isAutoPlayEnabled = !manualSelection && autoPlayMode != StreamAutoPlayMode.MANUAL &&
+            !(showsSmartPick && requestToken in dismissedSmartPicks) &&
             !(autoPlayMode == StreamAutoPlayMode.REGEX_MATCH &&
                 !StreamAutoPlayPolicy.isRegexSelectionConfigured(playerSettings.streamAutoPlayRegex))
 
@@ -158,7 +169,7 @@ object StreamsRepository {
                 requestToken = requestToken,
                 isDirectAutoPlayFlow = true,
                 autoPlayDecided = true,
-                showDirectAutoPlayOverlay = true,
+                showDirectAutoPlayOverlay = !showsSmartPick,
             )
         }
 
@@ -285,7 +296,7 @@ object StreamsRepository {
             emptyStateReason = null,
             isDirectAutoPlayFlow = isDirectAutoPlayFlow,
             autoPlayDecided = true,
-            showDirectAutoPlayOverlay = isDirectAutoPlayFlow,
+            showDirectAutoPlayOverlay = isDirectAutoPlayFlow && !showsSmartPick,
         )
 
         val badges = DeferredStreamBadges(scope, streamBadgeRules) { matched ->
@@ -309,6 +320,7 @@ object StreamsRepository {
             val autoPlayAddonIds = installedAddonIds + listOfNotNull(usenetSource?.addonId)
             var autoSelectTriggered = false
             var timeoutElapsed = false
+            var lastStreamsChangeMs = epochMs()
             fun evaluateAutoPlay(bingeGroupOnly: Boolean = false): StreamAutoPlayEvaluation =
                 StreamAutoPlaySelector.evaluateAutoPlayStream(
                     streams = _uiState.value.groups.flatMap { it.streams },
@@ -323,6 +335,7 @@ object StreamsRepository {
                     bingeGroupOnly = bingeGroupOnly,
                     debridEnabled = debridSettings.canResolvePlayableLinks,
                     activeResolverProviderId = debridSettings.activeResolverProviderId,
+                    smartRanking = smartRanking,
                 )
 
             fun settleAutoPlay(evaluation: StreamAutoPlayEvaluation) {
@@ -335,6 +348,18 @@ object StreamsRepository {
                             autoPlayCandidates = emptyList(),
                             isDirectAutoPlayFlow = false,
                             showDirectAutoPlayOverlay = false,
+                            smartPickEnd = SmartPickEnd.NO_MATCH.takeIf {
+                                showsSmartPick && current.isDirectAutoPlayFlow && current.hasAnyStreams
+                            },
+                        )
+                    } else if (showsSmartPick) {
+                        // Cancelled while the addons were still answering.
+                        if (!current.isDirectAutoPlayFlow) return@update current
+                        current.copy(
+                            smartPick = SmartPick(
+                                stream = evaluation.stream,
+                                next = evaluation.readyStreams.filterNot { it == evaluation.stream },
+                            ),
                         )
                     } else {
                         current.copy(
@@ -345,12 +370,24 @@ object StreamsRepository {
                 }
             }
 
+            /** [match] first, then what would be picked without it. */
+            fun settleBingeMatch(match: StreamItem, allStreams: List<StreamItem>) {
+                val candidates = if (autoPlayMode == StreamAutoPlayMode.SMART_RANKING) {
+                    listOf(match) + evaluateAutoPlay().readyStreams.filterNot { it == match }
+                } else {
+                    allStreams
+                }
+                settleAutoPlay(StreamAutoPlayEvaluation(match, candidates))
+            }
+
             fun updateAutoPlayAfterStreamsChanged() {
+                lastStreamsChangeMs = epochMs()
                 if (!isDirectAutoPlayFlow || autoSelectTriggered) return
 
                 // Try binge group + filename first (most precise), then infoHash
                 if (persistedBingeGroup != null && !timeoutElapsed) {
                     val allStreams = _uiState.value.groups.flatMap { it.streams }
+                        .filterNot(StreamBlocklistRepository::isBlocked)
                     // Filename match
                     if (persistedFilename != null) {
                         val nextFilename = run {
@@ -366,7 +403,7 @@ object StreamsRepository {
                                 FilenameEpisodeMatcher.matches(stream.behaviorHints.filename, nextFilename)
                         }
                         if (bingeAndFilename != null) {
-                            settleAutoPlay(StreamAutoPlayEvaluation(bingeAndFilename, allStreams))
+                            settleBingeMatch(bingeAndFilename, allStreams)
                             return
                         }
                     }
@@ -377,7 +414,7 @@ object StreamsRepository {
                                 stream.infoHash?.equals(persistedInfoHash, ignoreCase = true) == true
                         }
                         if (bingeAndInfoHash != null) {
-                            settleAutoPlay(StreamAutoPlayEvaluation(bingeAndInfoHash, allStreams))
+                            settleBingeMatch(bingeAndInfoHash, allStreams)
                             return
                         }
                     }
@@ -436,7 +473,22 @@ object StreamsRepository {
 
             updateAutoPlayAfterStreamsChanged()
 
-            val timeoutJob = if (isDirectAutoPlayFlow) {
+            val timeoutJob = if (isDirectAutoPlayFlow && autoPlayMode == StreamAutoPlayMode.SMART_RANKING) {
+                launch {
+                    val startedMs = epochMs()
+                    val rules = playerSettings.smartRanking
+                    while (!autoSelectTriggered && !timeoutElapsed) {
+                        delay(SMART_PICK_POLL_MS)
+                        val nowMs = epochMs()
+                        // From here on the first playable source to arrive is taken.
+                        timeoutElapsed = nowMs - startedMs >= rules.maxWaitSeconds * 1_000L
+                        val settled = _uiState.value.groups.isSettledForSmartPick(rules, quietMs = nowMs - lastStreamsChangeMs)
+                        if (timeoutElapsed || settled) {
+                            evaluateAutoPlay().takeIf { it.stream != null }?.let(::settleAutoPlay)
+                        }
+                    }
+                }
+            } else if (isDirectAutoPlayFlow) {
                 val timeoutSeconds = playerSettings.streamAutoPlayTimeoutSeconds
                 val isUnlimitedTimeout = timeoutSeconds == Int.MAX_VALUE
                 // Timeout semantics:
@@ -587,6 +639,68 @@ object StreamsRepository {
         }
     }
 
+    /** Hands the smart pick over to auto-play, with the sources after it to fall back on. */
+    fun confirmSmartPick(stream: StreamItem) {
+        _uiState.update { current ->
+            val pick = current.smartPick?.takeIf { it.stream == stream } ?: return@update current
+            current.copy(
+                smartPick = null,
+                autoPlayStream = pick.stream,
+                autoPlayCandidates = listOf(pick.stream) + pick.next,
+                checkedAutoPlayStream = pick.stream,
+                showDirectAutoPlayOverlay = true,
+            )
+        }
+    }
+
+    /** Moves on from a smart pick whose link is dead to the best source left. */
+    internal fun replaceDeadSmartPick(stream: StreamItem, reason: DeadLinkReason) {
+        _uiState.update { current ->
+            val pick = current.smartPick?.takeIf { it.stream == stream } ?: return@update current
+            val deadPicks = pick.deadPicks + 1
+            val left = pick.next.filterNot(StreamBlocklistRepository::isBlocked)
+            if (left.isEmpty() || deadPicks >= SMART_RANKING_MAX_PICKS) {
+                current.copy(smartPick = null, isDirectAutoPlayFlow = false, smartPickEnd = SmartPickEnd.ALL_DEAD)
+            } else {
+                current.copy(smartPick = SmartPick(left.first(), left.drop(1), deadPicks, reason))
+            }
+        }
+    }
+
+    /** Turns smart ranking off for this request, before or after it picked, until the app restarts. */
+    fun cancelSmartPick() {
+        val state = _uiState.value
+        if (!state.isDirectAutoPlayFlow || state.showDirectAutoPlayOverlay || state.autoPlayStream != null) return
+        state.requestToken?.let(dismissedSmartPicks::add)
+        _uiState.update { it.copy(smartPick = null, isDirectAutoPlayFlow = false) }
+    }
+
+    /** Drops the pick because its screen closed; opening [requestToken] again picks again. */
+    fun abandonSmartPick(requestToken: String) {
+        val state = _uiState.value
+        if (state.requestToken != requestToken || !state.isDirectAutoPlayFlow) return
+        if (state.showDirectAutoPlayOverlay || state.autoPlayStream != null) return
+        activeRequestKey = null
+        _uiState.update { it.copy(smartPick = null, isDirectAutoPlayFlow = false) }
+    }
+
+    fun consumeSmartPickEnd() {
+        _uiState.update { it.copy(smartPickEnd = null) }
+    }
+
+    /** Gives up on auto-play for this request and shows the list. */
+    fun stopAutoPlay() {
+        _uiState.update {
+            it.copy(
+                autoPlayStream = null,
+                autoPlayCandidates = emptyList(),
+                isDirectAutoPlayFlow = false,
+                showDirectAutoPlayOverlay = false,
+                overlayMessage = null,
+            )
+        }
+    }
+
     fun skipAutoPlayStream(stream: StreamItem): Boolean {
         var hasNext = false
         _uiState.update { current ->
@@ -595,7 +709,7 @@ object StreamsRepository {
                 current.autoPlayCandidates.drop(failedIndex + 1)
             } else {
                 current.autoPlayCandidates.drop(1)
-            }
+            }.filterNot(StreamBlocklistRepository::isBlocked)
             hasNext = remaining.isNotEmpty()
             current.copy(
                 autoPlayStream = remaining.firstOrNull(),
